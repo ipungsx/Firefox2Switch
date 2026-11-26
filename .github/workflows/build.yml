@@ -1,0 +1,25 @@
+name: Build Firefox2Switch (.nro)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-switch:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Firefox2Switch.nro
+        run: make -j$(nproc)
+
+      - name: Upload Firefox2Switch.nro artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firefox2Switch-nro
+          path: Firefox2Switch.nro

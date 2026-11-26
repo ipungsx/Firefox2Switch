@@ -1,0 +1,9 @@
+build/
+*.elf
+*.nacp
+*.nro
+*.nso
+*.pfs0
+*.map
+test_core
+firefox2switch_data.json
