@@ -13,7 +13,6 @@ bool init() {
 #ifdef __SWITCH__
     romfsInit();
     socketInitializeDefault();
-    nifmInitialize(NifmServiceType_User);
 #endif
     ensureDataDir();
     return true;
@@ -21,7 +20,6 @@ bool init() {
 
 void shutdown() {
 #ifdef __SWITCH__
-    nifmExit();
     socketExit();
     romfsExit();
 #endif

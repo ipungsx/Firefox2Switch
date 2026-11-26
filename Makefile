@@ -21,7 +21,7 @@ ROMFS       := romfs
 
 APP_TITLE   := Firefox2Switch
 APP_AUTHOR  := ipungsx
-APP_VERSION := 1.0.0
+APP_VERSION := 1.0.1
 ICON        := icon.jpg
 
 #---------------------------------------------------------------------------------
@@ -36,13 +36,13 @@ LIBDIRS       := $(PORTLIBS_PATH) $(LIBNX)
 ARCH        := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
 CFLAGS      := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
-CFLAGS      += $(INCLUDE) -D__SWITCH__
+CFLAGS      += $(INCLUDE) -D__SWITCH__ -DCURL_STATICLIB
 CXXFLAGS    := $(CFLAGS) -fno-rtti -std=gnu++17
 ASFLAGS     := -g $(ARCH)
 LDFLAGS     := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
 LIBS        := $(shell $(PORTLIBS_PATH)/bin/aarch64-none-elf-pkg-config --libs SDL2_ttf sdl2 libcurl) \
-               -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx
+               -lz -lnx
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 

@@ -5,6 +5,10 @@
 #include <cmath>
 #include <cstdio>
 
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
 namespace f2s {
 
 namespace {
@@ -109,7 +113,11 @@ bool UiApp::init() {
 }
 
 void UiApp::run() {
+#ifdef __SWITCH__
+    while (running_ && appletMainLoop()) {
+#else
     while (running_) {
+#endif
         handleEvents();
         state_.update();
 

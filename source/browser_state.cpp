@@ -56,9 +56,27 @@ BrowserState::BrowserState(std::string dataPath)
     : dataPath_(std::move(dataPath)) {
     data_ = loadPersistentData(dataPath_);
     newTab("about:home");
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    // 1 MB stack prevents Switch libnx stack overflow during libcurl/SSL + HTML parsing
+    pthread_attr_setstacksize(&attr, 1024 * 1024);
+    if (pthread_create(&workerThread_, &attr, &BrowserState::workerEntry, this) == 0) {
+        workerStarted_ = true;
+    }
+    pthread_attr_destroy(&attr);
 }
 
 BrowserState::~BrowserState() {
+    if (workerStarted_) {
+        {
+            std::lock_guard<std::mutex> lock(jobMutex_);
+            stopWorker_ = true;
+        }
+        jobCv_.notify_all();
+        pthread_join(workerThread_, nullptr);
+        workerStarted_ = false;
+    }
     save();
 }
 
@@ -295,9 +313,46 @@ std::string BrowserState::statusMessage() const {
     return statusMsg_;
 }
 
+void* BrowserState::workerEntry(void* arg) {
+    auto* self = static_cast<BrowserState*>(arg);
+    if (self) {
+        self->workerLoop();
+    }
+    return nullptr;
+}
+
+void BrowserState::workerLoop() {
+    while (true) {
+        FetchJob job;
+        {
+            std::unique_lock<std::mutex> lock(jobMutex_);
+            jobCv_.wait(lock, [this]() { return stopWorker_ || !jobQueue_.empty(); });
+            if (stopWorker_) break;
+            job = std::move(jobQueue_.front());
+            jobQueue_.pop_front();
+        }
+
+        HttpResponse resp = net::fetchUrl(job.url);
+        PendingResult res;
+        res.tabId = job.tabId;
+        res.requestId = job.requestId;
+        res.finalUrl = resp.finalUrl.empty() ? job.url : resp.finalUrl;
+        res.ok = resp.ok;
+        res.statusCode = resp.statusCode;
+        res.error = resp.error;
+        if (resp.ok) {
+            res.doc = parseHtmlDocument(resp.body, res.finalUrl, resp.contentType);
+        }
+
+        std::lock_guard<std::mutex> lock(resultMutex_);
+        completedResults_.push_back(std::move(res));
+    }
+}
+
 void BrowserState::startAsyncFetch(int tabId, const std::string& url) {
     uint64_t reqId = nextRequestId_.fetch_add(1);
-    std::thread([this, tabId, reqId, url]() {
+    if (!workerStarted_) {
+        // Fallback: synchronous fetch on main thread if worker failed to spawn
         HttpResponse resp = net::fetchUrl(url);
         PendingResult res;
         res.tabId = tabId;
@@ -309,10 +364,16 @@ void BrowserState::startAsyncFetch(int tabId, const std::string& url) {
         if (resp.ok) {
             res.doc = parseHtmlDocument(resp.body, res.finalUrl, resp.contentType);
         }
-
         std::lock_guard<std::mutex> lock(resultMutex_);
         completedResults_.push_back(std::move(res));
-    }).detach();
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        jobQueue_.push_back({tabId, reqId, url});
+    }
+    jobCv_.notify_one();
 }
 
 void BrowserState::addHistoryEntry(const std::string& title, const std::string& url) {

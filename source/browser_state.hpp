@@ -4,10 +4,12 @@
 #include "storage.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
+#include <pthread.h>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace f2s {
@@ -80,6 +82,12 @@ public:
     std::string statusMessage() const;
 
 private:
+    struct FetchJob {
+        int tabId = -1;
+        uint64_t requestId = 0;
+        std::string url;
+    };
+
     struct PendingResult {
         int tabId = -1;
         uint64_t requestId = 0;
@@ -90,6 +98,8 @@ private:
         ParsedDocument doc;
     };
 
+    static void* workerEntry(void* arg);
+    void workerLoop();
     void startAsyncFetch(int tabId, const std::string& url);
     void addHistoryEntry(const std::string& title, const std::string& url);
 
@@ -99,6 +109,14 @@ private:
     int activeTabIdx_ = 0;
     int nextTabId_ = 1;
     std::atomic<uint64_t> nextRequestId_{1};
+
+    // Dedicated network worker thread with 1 MB stack (prevents Switch libnx stack overflow)
+    pthread_t workerThread_{};
+    bool workerStarted_ = false;
+    bool stopWorker_ = false;
+    std::mutex jobMutex_;
+    std::condition_variable jobCv_;
+    std::deque<FetchJob> jobQueue_;
 
     std::mutex resultMutex_;
     std::vector<PendingResult> completedResults_;
