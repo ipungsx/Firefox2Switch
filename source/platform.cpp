@@ -100,7 +100,7 @@ bool launchWebApplet(const std::string& url, std::string& errorOut) {
         return false;
     }
 
-    webConfigSetWhitelist(&config, "^http.*");
+    webConfigSetWhitelist(&config, "^http*");
     webConfigSetFooter(&config, true);
     webConfigSetPointer(&config, true);
     webConfigSetJsExtension(&config, true);

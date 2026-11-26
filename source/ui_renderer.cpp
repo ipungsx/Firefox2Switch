@@ -28,7 +28,7 @@ constexpr int kPadUp = 13;
 constexpr int kPadRight = 14;
 constexpr int kPadDown = 15;
 
-constexpr int kMenuItemCount = 9;
+constexpr int kMenuItemCount = 10;
 
 } // namespace
 
@@ -424,7 +424,14 @@ void UiApp::handleActionConfirm() {
                 state_.setStatusMessage(std::string("Search Engine: ") + searchEngineName(state_.settings().searchEngine));
                 break;
             }
-            case 8: // Exit
+            case 8: // Toggle Browsing Engine (Switch WebKit vs Built-in Reader)
+                state_.settings().preferWebKit = !state_.settings().preferWebKit;
+                state_.save();
+                state_.setStatusMessage(state_.settings().preferWebKit
+                                            ? "Engine: Switch WebKit (Full Web / YouTube)"
+                                            : "Engine: Built-in Native Reader");
+                break;
+            case 9: // Exit
                 running_ = false;
                 break;
             default: break;
@@ -1015,26 +1022,27 @@ void UiApp::renderMenuDrawer(const Theme& t) {
         std::string("Theme: ") + (state_.settings().darkMode ? "Dark (Acorn)" : "Light (Acorn)"),
         std::string("Toolbar: ") + (state_.settings().bottomToolbar ? "Bottom (Android)" : "Top"),
         std::string("Search: ") + searchEngineName(state_.settings().searchEngine),
+        std::string("Engine: ") + (state_.settings().preferWebKit ? "WebKit (Full)" : "Built-in Reader"),
         "Exit Firefox2Switch"
     };
 
-    int itemY = y + 68;
+    int itemY = y + 64;
     for (int i = 0; i < kMenuItemCount; ++i) {
         bool focused = (menuFocusIdx_ == i);
-        fillRoundedRect(x + 16, itemY, w - 32, 48, 10,
+        fillRoundedRect(x + 16, itemY, w - 32, 44, 10,
                         focused ? t.surfaceElevated : t.surface);
         if (focused) {
-            drawRect(x + 16, itemY, w - 32, 48, t.accent);
+            drawRect(x + 16, itemY, w - 32, 44, t.accent);
         }
         Color txtCol = (i == kMenuItemCount - 1) ? t.danger : t.textPrimary;
-        drawText(fontBody_, items[i], x + 32, itemY + 13, txtCol);
+        drawText(fontBody_, items[i], x + 32, itemY + 11, txtCol);
 
         int idx = i;
-        addHitRegion(x + 16, itemY, w - 32, 48, [this, idx]() {
+        addHitRegion(x + 16, itemY, w - 32, 44, [this, idx]() {
             menuFocusIdx_ = idx;
             handleActionConfirm();
         });
-        itemY += 56;
+        itemY += 52;
     }
 }
 

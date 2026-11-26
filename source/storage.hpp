@@ -25,6 +25,7 @@ struct HistoryEntry {
 struct BrowserSettings {
     bool darkMode = true;
     bool bottomToolbar = true; // Iconic Firefox for Android (Fenix) default
+    bool preferWebKit = true;  // Use Switch native WebKit Applet for full JS/YouTube support
     SearchEngine searchEngine = SearchEngine::DuckDuckGo;
 };
 

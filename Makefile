@@ -21,7 +21,7 @@ ROMFS       := romfs
 
 APP_TITLE   := Firefox2Switch
 APP_AUTHOR  := ipungsx
-APP_VERSION := 1.0.1
+APP_VERSION := 1.0.2
 ICON        := icon.jpg
 
 #---------------------------------------------------------------------------------

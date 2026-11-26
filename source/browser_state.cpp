@@ -1,5 +1,6 @@
 #include "browser_state.hpp"
 #include "net_client.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -216,6 +217,30 @@ void BrowserState::navigateUrl(const std::string& url, bool pushHistory) {
         tab.isLoading = false;
         tab.document = {};
         return;
+    }
+
+    // On Nintendo Switch with Full WebKit mode enabled, open directly in native WebKit Applet
+    // so full JS/video sites like YouTube work out of the box.
+    if (platform::isSwitch() && data_.settings.preferWebKit) {
+        std::string err;
+        if (platform::launchWebApplet(url, err)) {
+            tab.title = url;
+            tab.isLoading = false;
+            tab.document = {};
+            tab.document.title = url;
+            tab.document.blocks.push_back({BlockType::Heading1, "Opened in Switch WebKit Browser", ""});
+            tab.document.blocks.push_back({BlockType::Paragraph, "URL: " + url, ""});
+            tab.document.blocks.push_back({
+                BlockType::Paragraph,
+                "Press Y or Reload to reopen in WebKit, or switch Engine to Built-in Reader in + Menu.",
+                ""
+            });
+            addHistoryEntry(url, url);
+            setStatusMessage("Returned from Switch WebKit Applet.", 150);
+            return;
+        }
+        // Fallback cleanly to Built-in Reader if Web Applet isn't available (e.g. Applet Mode)
+        setStatusMessage("WebKit unavailable (use Title Override). Using Built-in Reader.", 220);
     }
 
     tab.title = "Loading...";

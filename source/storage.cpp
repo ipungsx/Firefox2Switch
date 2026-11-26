@@ -58,17 +58,18 @@ PersistentData defaultData() {
     PersistentData data;
     data.settings.darkMode = true;
     data.settings.bottomToolbar = true;
+    data.settings.preferWebKit = true;
     data.settings.searchEngine = SearchEngine::DuckDuckGo;
 
     data.bookmarks = {
-        {"DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/"},
+        {"YouTube", "https://m.youtube.com/"},
+        {"DuckDuckGo", "https://lite.duckduckgo.com/lite/"},
         {"Wikipedia", "https://en.m.wikipedia.org/wiki/Main_Page"},
+        {"Google", "https://www.google.com/"},
         {"Mozilla Firefox", "https://www.mozilla.org/en-US/firefox/"},
         {"Switchbrew Wiki", "https://switchbrew.org/wiki/Main_Page"},
-        {"GitHub", "https://github.com/ipungsx/Firefox2Switch"},
+        {"GitHub", "https://github.com/"},
         {"Hacker News", "https://news.ycombinator.com/"},
-        {"Example.com", "https://example.com/"},
-        {"68k.news", "http://68k.news/"},
     };
     return data;
 }
@@ -119,6 +120,7 @@ PersistentData loadPersistentData(const std::string& path) {
         if (parts[0] == "SET" && parts.size() >= 3) {
             if (parts[1] == "darkMode") data.settings.darkMode = (parts[2] == "1");
             else if (parts[1] == "bottomToolbar") data.settings.bottomToolbar = (parts[2] == "1");
+            else if (parts[1] == "preferWebKit") data.settings.preferWebKit = (parts[2] == "1");
             else if (parts[1] == "searchEngine") {
                 int idx = std::atoi(parts[2].c_str());
                 if (idx >= 0 && idx <= 3) {
@@ -148,6 +150,7 @@ bool savePersistentData(const std::string& path, const PersistentData& data) {
     out << "# Firefox2Switch Data v1\n";
     out << "SET|darkMode|" << (data.settings.darkMode ? "1" : "0") << "\n";
     out << "SET|bottomToolbar|" << (data.settings.bottomToolbar ? "1" : "0") << "\n";
+    out << "SET|preferWebKit|" << (data.settings.preferWebKit ? "1" : "0") << "\n";
     out << "SET|searchEngine|" << static_cast<int>(data.settings.searchEngine) << "\n";
 
     for (const auto& bm : data.bookmarks) {
