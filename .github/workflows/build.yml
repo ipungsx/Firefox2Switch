@@ -6,6 +6,7 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -22,14 +23,18 @@ jobs:
       - name: Build Firefox2Switch.nro
         run: make -j$(nproc)
 
-      - name: Upload Firefox2Switch.nro artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Firefox2Switch-nro
-          path: Firefox2Switch.nro
-
       - name: Publish Release Asset
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "Firefox2Switch ${{ github.ref_name }}"
+          body: |
+            ## Firefox2Switch ${{ github.ref_name }}
+
+            Native Nintendo Switch homebrew browser (`.nro`) inspired by Firefox for Android (Fenix).
+
+            ### Installation
+            1. Download `Firefox2Switch.nro` below.
+            2. Copy to `sdmc:/switch/Firefox2Switch/Firefox2Switch.nro`.
+            3. Launch via Homebrew Menu (Title Override recommended for full memory & Switch WebKit Applet support).
           files: Firefox2Switch.nro
