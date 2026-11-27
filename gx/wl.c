@@ -1226,17 +1226,19 @@ int wl_pointer_at(int *x, int *y)
 	return pointer_inside;
 }
 
+static uint64_t pending_touch_release_ns;
+
 static void pointer_to(int x, int y, uint32_t ms)
 {
-	pointer_enter();
 	pointer_x = x;
 	pointer_y = y;
+	pointer_enter();
 	event(pointer_id, 2, "uff", ms, x, y);
 }
 
 static void input(const struct cdp_input *in, uint32_t ms)
 {
-	static int touch_prev_y, touch_is_scroll;
+	static int touch_start_x, touch_start_y, touch_prev_y, touch_is_scroll;
 	/* Each finger is its own touch point: two make a pinch, which Chromium
 	 * zooms the page with. */
 	int f = in->finger >= 0 && in->finger < WL_FINGERS ? in->finger : 0;
@@ -1277,7 +1279,8 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			}
 		}
 		if (pointer_id && f == 0) {
-			touch_prev_y = in->y;
+			touch_start_x = in->x;
+			touch_start_y = touch_prev_y = in->y;
 			touch_is_scroll = 0;
 			pointer_to(in->x, in->y, ms);
 			pointer_frame();
@@ -1291,13 +1294,17 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	case CDP_TOUCH_MOVE:
 		if (pointer_id && f == 0) {
-			int dy = touch_prev_y - in->y;
-			if (dy > 6 || dy < -6 || touch_is_scroll) {
+			int dx_tot = in->x - touch_start_x;
+			int dy_tot = in->y - touch_start_y;
+			if (touch_is_scroll || dx_tot > 22 || dx_tot < -22 || dy_tot > 22 || dy_tot < -22) {
+				int dy = touch_prev_y - in->y;
 				touch_is_scroll = 1;
 				touch_prev_y = in->y;
-				pointer_enter();
-				event(pointer_id, 4, "uuf", ms, 0, dy * 2);
-				pointer_frame();
+				if (dy) {
+					pointer_enter();
+					event(pointer_id, 4, "uuf", ms, 0, dy * 2);
+					pointer_frame();
+				}
 			}
 			break;
 		}
@@ -1312,8 +1319,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				pointer_to(in->x, in->y, ms);
 				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
 				pointer_frame();
-				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);   /* left button up */
-				pointer_frame();
+				pending_touch_release_ns = host_now_ns() + 25000000ULL;
 			}
 			touch_is_scroll = 0;
 		} else if (touch_id) {
@@ -1609,21 +1615,10 @@ static int receive(void)
 
 static int listener = -1;
 
-#ifdef __SWITCH__
-extern void host_loading_tick(void);
-#endif
-
 static void wl_thread(void *arg)
 {
 	long params[6] = { listener, 0, 0 };
 
-#ifdef __SWITCH__
-	{
-		struct lkl_pollfd lpfd = { .fd = listener, .events = LKL_POLLIN };
-		while (lkl_sys_poll(&lpfd, 1, 16) <= 0)
-			host_loading_tick();
-	}
-#endif
 	client = lkl_syscall(__lkl__NR_accept, params);
 	if (client < 0) {
 		host_log("gx: wayland: no client (%d)\n", client);
@@ -1639,10 +1634,14 @@ static void wl_thread(void *arg)
 		/* Short waits: frames are paced and the user looked at in between. */
 		if (lkl_sys_poll(&pfd, 1, 4) > 0 && !receive())
 			break;
-#ifdef __SWITCH__
-		host_loading_tick();
-#endif
 		now = host_now_ns();
+		if (pending_touch_release_ns && now >= pending_touch_release_ns) {
+			pending_touch_release_ns = 0;
+			if (pointer_id) {
+				event(pointer_id, 3, "uuuu", serial++, (uint32_t)(now / 1000000), 0x110, 0);
+				pointer_frame();
+			}
+		}
 		while (host_input(&in))
 			input(&in, (uint32_t)(now / 1000000));
 		/* Into portrait, smaller first; out of it, larger after: the

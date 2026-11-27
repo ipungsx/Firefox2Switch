@@ -1,88 +1,73 @@
 # Firefox2Switch
 
-**Real Mozilla Firefox (Debian ARM64 Firefox ESR — Gecko + SpiderMonkey + WebRender) running as a native Nintendo Switch homebrew (`.nro`) inside Horizon OS.**
+A native **Mozilla Firefox ESR** web browser for the Nintendo Switch (Homebrew `.nro`), running real **Gecko**, **SpiderMonkey**, and **WebRender** directly on Horizon OS.
 
-Tidak menggunakan WebKit bawaan Switch. Kernel Linux dijalankan sebagai library (**LKL**) di dalam `.nro`, lalu menjalankan binary **Debian ARM64 Firefox ESR** asli secara native (ARM64-on-ARM64) melalui loader ELF & Wayland compositor (`gx`) yang terhubung langsung ke GPU dan audio Nintendo Switch.
+## Overview
 
----
+Firefox2Switch does **not** use the Nintendo Switch's built-in WebKit applet. Instead, it embeds a Linux kernel as a library (**LKL**) inside the `.nro` and executes an unmodified **Debian ARM64 Firefox ESR** binary natively (ARM64-on-ARM64) through the `gx` ELF loader and Wayland compositor, bridged directly to Switch graphics, audio, touch, and controller input.
 
-## Fitur Utama
+## Features
 
-- **Engine Firefox Asli (Gecko + SpiderMonkey + WebRender)** — bukan wrapper WebKit bawaan Switch.
-- **Profile Persisten (`profile.ext4`)** — cookies, history, bookmark, dan login tersimpan di SD card.
-- **Launcher & Overlay Menu (`+`)** — kolom pencarian, shortcut **Firefox**, **YouTube**, **My Sites**, **GitHub**, **Downloads**, **Firefox Settings (`about:preferences`)**, dan pengaturan kontrol.
-- **Kontrol Lengkap** — Touchscreen (tap + pinch-to-zoom), Joy-Con / Pro Controller (Left Stick sebagai pointer, `ZR` klik kanan, keyboard layar Switch, keyboard USB).
-- **1080p Docked / 720p Handheld**, mode Portrait, dan Dark Theme.
-- **Download ke SD Card** — tersimpan otomatis di `sdmc:/switch/Firefox2Switch/Downloads/`.
+- **Real Mozilla Firefox ESR (ARM64)**: Full modern HTML5, CSS, JavaScript (SpiderMonkey), TLS/HTTPS, and WebRender rendering.
+- **Native Switch Controls**:
+  - **Touchscreen**: Tap to click, drag to scroll, tap the address bar to open the Switch on-screen keyboard.
+  - **Left Stick**: Smooth 60 FPS hardware-composited arrow cursor (`A` to click).
+  - **Right Stick**: Smooth page scrolling.
+  - **`+` Button**: In-browser overlay menu (address bar, tabs, navigation, settings, quit).
+- **Custom Launcher & Auto-Updater**: Built-in launcher with bookmarks, quick sites, and one-tap updates via **Settings → Check now**.
+- **Animated Startup Splash**: Smooth loading indicator while initializing LKL and Firefox.
+- **Dark Mode & Mobile Layout**: Lightweight dark-themed mobile layouts for faster rendering on Switch hardware.
 
----
+## Installation
 
-## Cara Instalasi di Nintendo Switch
-
-1. Unduh **`Firefox2Switch.nro`** dan **`firefox-full.ext4`** dari halaman [Releases](https://github.com/ipungsx/Firefox2Switch/releases/latest).
-2. Salin keduanya ke SD Card Nintendo Switch:
+1. Download **`Firefox2Switch.nro`** and **`firefox-full.ext4`** from the latest [Releases](https://github.com/ipungsx/Firefox2Switch/releases/latest) page.
+2. Copy both files to your SD card at:
    ```text
    sdmc:/switch/Firefox2Switch/Firefox2Switch.nro
    sdmc:/switch/Firefox2Switch/firefox-full.ext4
    ```
-   *(Jika hanya menyalin `Firefox2Switch.nro`, launcher juga dapat mengunduh `firefox-full.ext4` secara otomatis saat pertama kali dijalankan.)*
-3. **Buat Forwarder 39-bit menggunakan Sphaira** *(wajib di Switch agar tersedia ~1,9 GB RAM dan memory mapping Linux bekerja)*:
-   - Buka **Sphaira** → sorot `Firefox2Switch.nro`
-   - Tekan **X** → **Install Forwarder** → ubah **Address Space** menjadi **39-bit** → **Create Forwarder**
-4. Jalankan **Firefox2Switch** langsung dari **HOME Menu** Switch.
+3. Launch via **Title Override** (hold `R` while launching a game to open hbmenu with full RAM access) or create a **39-bit Forwarder** using **Sphaira**:
+   - Highlight `Firefox2Switch` → press `X` → **Install Forwarder** → **Address Space: `39-bit`** → **Create Forwarder**.
+4. *(Optional)* If upgrading from an older version after a crash, deleting `sdmc:/switch/Firefox2Switch/profile.ext4` once will let Firefox recreate a fresh profile on next launch.
 
----
+> **Note:** Applet Mode (Album) does not provide enough memory or address space. Always run via Title Override or a 39-bit Forwarder.
 
-## Arsitektur
+## Controls
 
-```text
-Firefox2Switch.nro
-├─ host_nx.c     Horizon OS host: memori, thread, layar, Joy-Con, audio, SD card, jaringan (libnx)
-├─ LKL           Linux Kernel Library: filesystem ext4, socket, pipe, epoll
-├─ gx            ARM64-on-ARM64 Linux ELF loader & syscall trampoline
-│  ├─ gelf.c     memuat ELF & .so guest      gmem.c  manajemen memori guest
-│  ├─ gsys.c     terjemahan syscall Linux    tramp.S patching instruksi svc
-│  ├─ wl.c       Wayland compositor          glwin.c render window ke GPU Switch
-│  ├─ overlay.c  menu overlay tombol +       nat.c   NAT jaringan LKL ke socket Horizon
-├─ launcher/     home screen, pengaturan, dan updater GitHub Releases
-└─ guest         Debian ARM64 firefox-esr + library-nya (libEGL/libGLESv2/libasound diganti shim gx)
-```
+| Input | Action |
+| :--- | :--- |
+| **Touchscreen Tap** | Left click / focus text field |
+| **Touchscreen Drag** | Scroll page vertically |
+| **Left Analog Stick** | Move arrow cursor |
+| **`A` Button** | Click at cursor position |
+| **Right Analog Stick** | Scroll page |
+| **`Y` Button** | Open Switch on-screen keyboard |
+| **`+` Button** | Open browser overlay menu / Quit |
 
----
+## Building from Source
 
-## Cara Build dari Source
+The repository includes a reproducible GitHub Actions workflow (`.github/workflows/build.yml`) using Docker:
 
-### 1. Build Image Docker (`firefox2switch-gx`)
-```bash
-docker build -t firefox2switch-gx gx/docker
-```
+1. **Build the ARM64 Firefox rootfs (`firefox-full.ext4`)**:
+   ```bash
+   docker build -t firefox2switch-gx gx/docker
+   git clone --depth 1 https://github.com/lkl/linux.git /tmp/f2s-work/linux
+   docker run --rm -v "$(pwd):/project" -v /tmp/f2s-work:/work firefox2switch-gx bash -c \
+     "set -eu; bash /project/gx/build-lkl.sh && NO_TESTS=1 bash /project/gx/build-pc.sh && NO_TESTS=1 bash /project/gx/build-firefox.sh"
+   ```
+2. **Build `Firefox2Switch.nro`**:
+   ```bash
+   docker run --rm -v "$(pwd):/project" -v /tmp/f2s-work:/work devkitpro/devkita64:latest bash -c \
+     "set -eu; apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 git && bash /project/gx/build-nx.sh"
+   ```
+   Output files will be in `gx/dist-nx/switch/Firefox2Switch/`.
 
-### 2. Clone LKL & Build `liblkl.a`, `gx`, dan `firefox-full-switch.ext4`
-```bash
-mkdir -p work
-git clone --depth 1 https://github.com/lkl/linux.git work/linux
-docker run --rm -v "$(pwd):/project" -v "$(pwd)/work:/work" firefox2switch-gx bash -c "
-  bash /project/gx/build-lkl.sh &&
-  NO_TESTS=1 bash /project/gx/build-pc.sh &&
-  NO_TESTS=1 bash /project/gx/build-firefox.sh
-"
-```
+## Changelog
 
-### 3. Build `Firefox2Switch.nro` (Nintendo Switch)
-```bash
-docker run --rm -v "$(pwd):/project" -v "$(pwd)/work:/work" devkitpro/devkita64:latest bash -c "
-  apt-get update && apt-get install -y flex bison bc libelf-dev cpio rsync build-essential python3 git &&
-  bash /project/gx/build-nx.sh
-"
-```
-Output SD card siap pakai ada di `gx/dist-nx/switch/Firefox2Switch/`.
-
----
+See [CHANGELOG.md](CHANGELOG.md) for full release notes and version history.
 
 ## Credits & License
 
-- **[shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx)** — arsitektur `gx` (ARM64 ELF loader, Wayland compositor, GPU/audio shims, launcher) untuk Nintendo Switch.
-- **[mnnobre/lkl-switch](https://github.com/mnnobre/lkl-switch)** — proyek asli Linux as a Library (LKL) di dalam `.nro`.
-- **[LKL](https://github.com/lkl/linux)**, **[libnx](https://github.com/switchbrew/libnx)** / devkitPro, Mesa, dan **Mozilla Firefox**.
-
-Kernel LKL berlisensi GPL-2.0; lihat [LICENSE](LICENSE) untuk detail lengkap.
+- Built upon the **LKL + `gx`** architecture adapted from [shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx) and [mnnobre/lkl-switch](https://github.com/mnnobre/lkl-switch).
+- Powered by [Mozilla Firefox ESR](https://www.mozilla.org/firefox/), [Linux Kernel Library (LKL)](https://github.com/lkl/linux), and [devkitPro / libnx](https://devkitpro.org/).
+- Licensed under the terms in [LICENSE](LICENSE) (GPL-2.0 / MIT).

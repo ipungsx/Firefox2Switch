@@ -107,30 +107,68 @@ pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
 pref("dom.max_script_run_time", 0);
 pref("dom.max_chrome_script_run_time", 0);
-// Switch hardware stability: avoid SpiderMonkey JIT W^X faults & stay well under Horizon's 96-thread limit
+// Switch hardware stability: keep single-threaded Baseline JIT fast, disable Ion & background thread pools
+// to stay well under Horizon OS's 96-thread limit
 pref("javascript.options.ion", false);
-pref("javascript.options.baselinejit", false);
+pref("javascript.options.baselinejit", true);
 pref("javascript.options.wasm_ionjit", false);
 pref("javascript.options.wasm_baselinejit", false);
+pref("javascript.options.concurrent_recompilation", false);
 pref("javascript.options.mem.high_water_mark", 64);
 pref("image.multithreaded_decoding.limit", 1);
 pref("dom.workers.maxPerDomain", 1);
 pref("dom.serviceWorkers.enabled", false);
+pref("dom.indexedDB.enabled", false);
 pref("dom.push.enabled", false);
 pref("media.peerconnection.enabled", false);
+pref("media.gmp-provider.enabled", false);
+pref("accessibility.force_disabled", 1);
+// Use RAM cache instead of SD card disk cache (eliminates Cache2 & BgIOThreadPool threads)
+pref("browser.cache.disk.enable", false);
+pref("browser.cache.memory.enable", true);
+pref("browser.cache.memory.capacity", 131072);
+// Disable popups/tooltips/autocomplete dropdowns (each Wayland popup spawns 4 WebRender threads)
 pref("browser.urlbar.maxRichResults", 0);
+pref("browser.urlbar.suggest.history", false);
+pref("browser.urlbar.suggest.bookmark", false);
+pref("browser.urlbar.suggest.openpage", false);
+pref("browser.urlbar.suggest.searches", false);
+pref("browser.urlbar.suggest.topsites", false);
+pref("browser.urlbar.suggest.engines", false);
+pref("browser.formfill.enable", false);
 pref("browser.chrome.toolbar_tips", false);
+pref("browser.tabs.hoverPreview.enabled", false);
+pref("browser.tabs.hoverPreview.showThumbnails", false);
+pref("ui.tooltipDelay", 999999);
+// Disable SafeBrowsing, tracking lists, prefetching, HTTP/3, and Glean telemetry threads
 pref("browser.safebrowsing.malware.enabled", false);
 pref("browser.safebrowsing.phishing.enabled", false);
 pref("browser.safebrowsing.downloads.enabled", false);
+pref("browser.safebrowsing.blockedURIs.enabled", false);
+pref("browser.safebrowsing.downloads.remote.enabled", false);
+pref("privacy.trackingprotection.enabled", false);
+pref("privacy.trackingprotection.socialtracking.enabled", false);
 pref("network.dns.disablePrefetch", true);
 pref("network.dns.disablePrefetchFromHTTPS", true);
+pref("network.dns.disableIPv6", true);
 pref("network.predictor.enabled", false);
 pref("network.prefetch-next", false);
+pref("network.http.http3.enabled", false);
 pref("network.http.speculative-parallel-limit", 0);
-pref("network.http.max-connections", 16);
-pref("network.http.max-persistent-connections-per-server", 4);
+pref("network.http.max-connections", 10);
+pref("network.http.max-persistent-connections-per-server", 2);
+pref("browser.sessionstore.interval", 3600000);
+pref("browser.sessionstore.max_tabs_undo", 0);
+pref("browser.sessionstore.max_windows_undo", 0);
+pref("telemetry.fog.enabled", false);
 pref("toolkit.telemetry.unified", false);
+pref("toolkit.telemetry.archive.enabled", false);
+pref("toolkit.telemetry.bhrPing.enabled", false);
+pref("toolkit.telemetry.firstShutdownPing.enabled", false);
+pref("toolkit.telemetry.newProfilePing.enabled", false);
+pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+pref("toolkit.telemetry.shutdownPingSender.enabled", false);
+pref("toolkit.telemetry.updatePing.enabled", false);
 // Use Firefox for Android Mobile User-Agent so YouTube/Google serve lightweight mobile layouts
 pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) Gecko/153.0 Firefox/153.0");
 pref("ui.systemUsesDarkTheme", 1);

@@ -3417,15 +3417,19 @@ static void populate_root(void)
  */
 static EGLDisplay screen_display;
 static EGLSurface screen_surface;
+static EGLContext screen_context;
 static GLint screen_blue_first;
 static GLuint screen_tex, cursor_tex, overlay_tex, spinner_tex;
 static int screen_ready;
+static int loader_active, loader_handoff_req, loader_handed_off;
+
+static const GLfloat quad_uvs[] = { 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f };
 
 static int screen_open(void)
 {
 	static const char vertex_source[] =
-		"attribute vec2 p; varying vec2 t;\n"
-		"void main() { t = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }\n";
+		"attribute vec2 p; attribute vec2 u; varying vec2 t;\n"
+		"void main() { t = u; gl_Position = vec4(p, 0.0, 1.0); }\n";
 	/* b is 1 for pixels that come blue first (a Wayland client's). */
 	static const char fragment_source[] =
 		"precision mediump float; uniform sampler2D s; uniform float b; varying vec2 t;\n"
@@ -3437,7 +3441,6 @@ static int screen_open(void)
 	};
 	static const EGLint context_attribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 	const char *sources[2] = { vertex_source, fragment_source };
-	EGLContext context;
 	EGLConfig config;
 	EGLint count = 0;
 	GLuint program;
@@ -3451,9 +3454,9 @@ static int screen_open(void)
 		return -1;
 	}
 	screen_surface = eglCreateWindowSurface(screen_display, config, nwindowGetDefault(), NULL);
-	context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
-	if (screen_surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
-	    !eglMakeCurrent(screen_display, screen_surface, screen_surface, context)) {
+	screen_context = eglCreateContext(screen_display, config, EGL_NO_CONTEXT, context_attribs);
+	if (screen_surface == EGL_NO_SURFACE || screen_context == EGL_NO_CONTEXT ||
+	    !eglMakeCurrent(screen_display, screen_surface, screen_surface, screen_context)) {
 		host_log("gx: no EGL surface for the screen (%#x)\n", eglGetError());
 		return -1;
 	}
@@ -3467,6 +3470,7 @@ static int screen_open(void)
 		glAttachShader(program, shader);
 	}
 	glBindAttribLocation(program, 0, "p");
+	glBindAttribLocation(program, 1, "u");
 	glLinkProgram(program);
 	glUseProgram(program);
 	screen_blue_first = glGetUniformLocation(program, "b");
@@ -3487,6 +3491,8 @@ static int screen_open(void)
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, corners);
 	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, quad_uvs);
+	glEnableVertexAttribArray(1);
 	{
 		EGLint w = 1280, h = 720;
 
@@ -3508,6 +3514,7 @@ static void screen_draw_quad(GLuint tex, int x, int y, int w, int h, int screen_
 	glBindTexture(GL_TEXTURE_2D, tex);
 	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, quad_uvs);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
@@ -3524,6 +3531,7 @@ static void screen_show(const u8 *pixels, int width, int height, int blue_first,
 	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, full);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, quad_uvs);
 	for (int pass = 0; pass < passes; pass++) {
 		glClearColor(0, 0, 0, 1);
 		glClear(GL_COLOR_BUFFER_BIT);
@@ -3664,51 +3672,52 @@ static void sw_composite_and_show(void)
 void host_loading_tick(void)
 {
 	static u64 last_tick;
-	static uint32_t ring[96 * 96];
+	static uint32_t ring[128 * 128];
 	static int frame;
 	u64 now = armGetSystemTick();
 
-	if (sw_has_frame || window_surface != EGL_NO_SURFACE)
+	if (sw_has_frame || window_surface != EGL_NO_SURFACE || !screen_ready)
 		return;
-	if (last_tick && armTicksToNs(now - last_tick) < 25000000ULL)
+	if (last_tick && armTicksToNs(now - last_tick) < 20000000ULL)
 		return;
 	last_tick = now;
-	if (!screen_ready && screen_open())
-		return;
-	screen_ready = 1;
 
-	/* Draw a sleek rotating Firefox orange -> purple arc ring (96x96 RGBA) */
+	/* Draw a sleek antialiased rotating Firefox orange -> magenta -> violet ring (128x128 RGBA) */
 	float head = (float)(frame % 60) * (6.2831853f / 60.0f);
 	frame++;
-	for (int y = 0; y < 96; y++) {
-		float dy = (float)y - 47.5f;
-		for (int x = 0; x < 96; x++) {
-			float dx = (float)x - 47.5f;
-			float r2 = dx * dx + dy * dy;
+	for (int y = 0; y < 128; y++) {
+		float dy = (float)y - 63.5f;
+		for (int x = 0; x < 128; x++) {
+			float dx = (float)x - 63.5f;
+			float r = sqrtf(dx * dx + dy * dy);
 			uint32_t col = 0;
-			if (r2 >= 30.0f * 30.0f && r2 <= 42.0f * 42.0f) {
+			if (r >= 40.0f && r <= 56.0f) {
+				float edge = 1.0f;
+				if (r < 42.0f) edge = (r - 40.0f) * 0.5f;
+				else if (r > 54.0f) edge = (56.0f - r) * 0.5f;
 				float ang = atan2f(dy, dx) - head;
 				while (ang < 0.0f) ang += 6.2831853f;
 				while (ang >= 6.2831853f) ang -= 6.2831853f;
-				if (ang < 4.4f) {
-					float t = ang / 4.4f;
+				if (ang < 4.5f) {
+					float t = ang / 4.5f;
 					uint32_t rr = (uint32_t)(255.0f * (1.0f - t) + 144.0f * t);
 					uint32_t gg = (uint32_t)(113.0f * (1.0f - t) + 89.0f * t);
 					uint32_t bb = (uint32_t)(57.0f * (1.0f - t) + 255.0f * t);
-					uint32_t aa = (uint32_t)(255.0f * (1.0f - 0.65f * t));
+					uint32_t aa = (uint32_t)(255.0f * (1.0f - 0.72f * t) * edge);
 					col = (aa << 24) | (bb << 16) | (gg << 8) | rr;
 				} else {
-					col = 0x40554442;
+					uint32_t aa = (uint32_t)(56.0f * edge);
+					col = (aa << 24) | 0x00483B3A;
 				}
 			}
-			ring[y * 96 + x] = col;
+			ring[y * 128 + x] = col;
 		}
 	}
 	glBindTexture(GL_TEXTURE_2D, spinner_tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 96, 96, 0, GL_RGBA, GL_UNSIGNED_BYTE, ring);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 128, 128, 0, GL_RGBA, GL_UNSIGNED_BYTE, ring);
 	glClearColor(0.11f, 0.106f, 0.133f, 1.0f);   /* Firefox Acorn Dark #1C1B22 */
 	glClear(GL_COLOR_BUFFER_BIT);
-	screen_draw_quad(spinner_tex, (1280 - 96) / 2, (720 - 96) / 2, 96, 96, 1280, 720, 0);
+	screen_draw_quad(spinner_tex, (1280 - 128) / 2, (720 - 128) / 2, 128, 128, 1280, 720, 0);
 	eglSwapBuffers(screen_display, screen_surface);
 }
 
@@ -3717,12 +3726,23 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 {
 	static u8 *packed;
 	static int room;
+	static int wl_has_egl;
 
 	if (window_surface != EGL_NO_SURFACE || width <= 0 || height <= 0)
 		return;
-	if (!screen_ready && screen_open())
-		return;
-	screen_ready = 1;
+	if (!wl_has_egl) {
+		if (screen_display != EGL_NO_DISPLAY) {
+			__atomic_store_n(&loader_handoff_req, 1, __ATOMIC_SEQ_CST);
+			for (int i = 0; i < 200 && !__atomic_load_n(&loader_handed_off, __ATOMIC_SEQ_CST); i++)
+				svcSleepThread(2000000ULL);
+			if (!eglMakeCurrent(screen_display, screen_surface, screen_surface, screen_context))
+				return;
+		} else if (screen_open()) {
+			return;
+		}
+		screen_ready = 1;
+		wl_has_egl = 1;
+	}
 	if (stride != width * 4) {
 		int need = width * height * 4;
 		if (need > room) {
@@ -5164,6 +5184,9 @@ static void run(void *arg)
 		"MOZ_DISABLE_UTILITY_SANDBOX=1",
 		"RAYON_NUM_THREADS=1",
 		"OMP_NUM_THREADS=1",
+		"GTK_A11Y=none",
+		"NO_AT_BRIDGE=1",
+		"MOZ_NO_REMOTE=1",
 		NULL,
 	};
 	struct __lkl__kernel_timespec now = { .tv_sec = time(NULL) };
@@ -5866,21 +5889,18 @@ int main(int argc, char **argv)
 	 * threadGetSelf() is not what LKL needs it to be (see nro/source/main.c). */
 	free_cores(CUR_THREAD_HANDLE);
 	know_thread(envGetMainThreadHandle(), "main");
-	if (R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
+	if (!wayland && R_SUCCEEDED(threadCreate(&display_thread, display, NULL, NULL, 0x8000, 0x2C, -2))) {
 		free_cores(display_thread.handle);
 		know_thread(display_thread.handle, "display");
 		threadStart(&display_thread);
 	}
-	/* These two at the guest's priority, the lowest: what they do every ten
-	 * seconds (asking the kernel about every block of memory, writing the
-	 * log to the card) took the processor from the guest's threads for as
-	 * long, and a video being played stopped for a moment each time. */
+	/* Watchdog at guest priority: periodically flushes logs to the SD card. */
 	if (R_SUCCEEDED(threadCreate(&watchdog_thread, watchdog, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
 		free_cores(watchdog_thread.handle);
 		know_thread(watchdog_thread.handle, "watchdog");
 		threadStart(&watchdog_thread);
 	}
-	if (R_SUCCEEDED(threadCreate(&probe_thread, kernel_probe, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
+	if (!wayland && R_SUCCEEDED(threadCreate(&probe_thread, kernel_probe, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
 		free_cores(probe_thread.handle);
 		know_thread(probe_thread.handle, "probe");
 		threadStart(&probe_thread);
@@ -5909,12 +5929,27 @@ int main(int argc, char **argv)
 			threadStart(&profiler_thread);
 		}
 	}
+	/* Show the animated loading ring immediately at t=0 before profile unpack & LKL boot. */
+	if (wayland && screen_open() == 0) {
+		screen_ready = 1;
+		loader_active = 1;
+		host_loading_tick();
+	}
 	if (start_thread(run, NULL, MAIN_STACK))
 		printf("gx: cannot start\n");
 
 	while (appletMainLoop()) {
 		padUpdate(&pad);
-		if (wayland && !stay_720p)
+		if (loader_active) {
+			if (__atomic_load_n(&loader_handoff_req, __ATOMIC_SEQ_CST)) {
+				eglMakeCurrent(screen_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+				loader_active = 0;
+				__atomic_store_n(&loader_handed_off, 1, __ATOMIC_SEQ_CST);
+			} else {
+				host_loading_tick();
+			}
+		}
+		if (wayland && !stay_720p && !loader_active)
 			tv_screen();
 		/* With a window, + opens the overlay and Quit is in it. */
 		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
