@@ -67,7 +67,7 @@
  * log, and programs.txt if there is to be a menu. */
 #define GX_DIR "sdmc:/switch/Firefox2Switch"
 #define DEFAULT_COMMAND \
-	"-w -c3 @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
+	"-w -c1 @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
 	"--no-remote --profile /root --width 1280 --height 720 " \
 	"https://www.google.com/"
 /* The kernel's memory holds every file that is not on the root image (its
@@ -287,22 +287,8 @@ void host_console_write(int fd, const void *buf, size_t len)
 	mutexLock(&print_lock);
 	log_ring_add(buf, len);
 	print_stage = 1;
-	/* The console only under screen_lock: libnx takes a buffer of the
-	 * screen when text is drawn as well as in consoleUpdate(), and two
-	 * threads doing so at once stopped both for good, this one with the
-	 * log in hand and every thread of the kernel waiting on it. Not for
-	 * long either: the text is in the log anyway. */
-	if (console_on) {
-		int locked = 0;
-
-		for (int i = 0; i < 20 && !(locked = mutexTryLock(&screen_lock)); i++)
-			svcSleepThread(1000000ULL);
-		if (locked) {
-			if (console_on)
-				fwrite(buf, 1, len, stdout);
-			mutexUnlock(&screen_lock);
-		}
-	}
+	/* Keep startup screen clean for users; full output is always saved to firefox2switch.log. */
+	(void)fd;
 	print_stage = 2;
 	if (log_file) {
 		static u64 synced;
@@ -3604,29 +3590,91 @@ void host_frame(const uint8_t *jpeg, size_t len)
 	screen_show(pixels, width, height, 0, 1);
 }
 
-/* The window of a Chromium that has one (wl.c): its pixels as they are. */
+static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height);
+
+static u8 *sw_last_frame, *sw_comp_frame;
+static int sw_last_w, sw_last_h, sw_frame_room;
+
+static void blend_rgba_into_bgra(u8 *dst, int dw, int dh,
+                                 const uint32_t *src, int sx, int sy, int sw, int sh)
+{
+	if (!src || sw <= 0 || sh <= 0)
+		return;
+	for (int y = 0; y < sh; y++) {
+		int dy = sy + y;
+		if (dy < 0 || dy >= dh)
+			continue;
+		for (int x = 0; x < sw; x++) {
+			int dx = sx + x;
+			if (dx < 0 || dx >= dw)
+				continue;
+			uint32_t p = src[y * sw + x];
+			uint32_t a = p >> 24;
+			if (!a)
+				continue;
+			u8 *d = dst + ((size_t)dy * dw + dx) * 4;
+			uint32_t r = p & 0xff, g = (p >> 8) & 0xff, b = (p >> 16) & 0xff;
+			if (a == 255) {
+				d[0] = (u8)b;
+				d[1] = (u8)g;
+				d[2] = (u8)r;
+				d[3] = 255;
+			} else {
+				uint32_t inv = 255 - a;
+				d[0] = (u8)((b * a + d[0] * inv) / 255);
+				d[1] = (u8)((g * a + d[1] * inv) / 255);
+				d[2] = (u8)((r * a + d[2] * inv) / 255);
+				d[3] = 255;
+			}
+		}
+	}
+}
+
+static void sw_composite_and_show(void)
+{
+	int ox = 0, oy = 0, ow = 0, oh = 0;
+	int cx = 0, cy = 0, cw = 0, ch = 0;
+	unsigned serial = 0;
+	const uint32_t *ov, *cur;
+
+	if (!sw_last_frame || !sw_comp_frame || sw_last_w <= 0 || sw_last_h <= 0)
+		return;
+	memcpy(sw_comp_frame, sw_last_frame, (size_t)sw_last_w * sw_last_h * 4);
+	ov = overlay_picture(&ox, &oy, &ow, &oh, &serial);
+	if (ov)
+		blend_rgba_into_bgra(sw_comp_frame, sw_last_w, sw_last_h, ov, ox, oy, ow, oh);
+	cur = gl_cursor(&cx, &cy, &cw, &ch);
+	if (cur)
+		blend_rgba_into_bgra(sw_comp_frame, sw_last_w, sw_last_h, cur, cx, cy, cw, ch);
+	screen_show(sw_comp_frame, sw_last_w, sw_last_h, 1, 1);
+}
+
+/* The window of Firefox (wl.c): its pixels as they are, with cursor & overlay composited. */
 void host_present(const uint8_t *pixels, int width, int height, int stride)
 {
-	static u8 *packed;
-	static int room;
+	int need = width * height * 4;
 
 	/* The screen is the guest's own once it draws with the GPU. */
-	if (window_surface != EGL_NO_SURFACE)
+	if (window_surface != EGL_NO_SURFACE || width <= 0 || height <= 0)
 		return;
-	if (stride != width * 4) {
-		/* GLES 2 takes rows that follow each other. */
-		if (width * height * 4 > room) {
-			free(packed);
-			room = width * height * 4;
-			packed = malloc(room);
-		}
-		if (!packed)
-			return;
-		for (int y = 0; y < height; y++)
-			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
-		pixels = packed;
+	if (need > sw_frame_room) {
+		free(sw_last_frame);
+		free(sw_comp_frame);
+		sw_last_frame = malloc(need);
+		sw_comp_frame = malloc(need);
+		sw_frame_room = (sw_last_frame && sw_comp_frame) ? need : 0;
 	}
-	screen_show(pixels, width, height, 1, 1);
+	if (!sw_last_frame || !sw_comp_frame)
+		return;
+	if (stride == width * 4) {
+		memcpy(sw_last_frame, pixels, need);
+	} else {
+		for (int y = 0; y < height; y++)
+			memcpy(sw_last_frame + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
+	}
+	sw_last_w = width;
+	sw_last_h = height;
+	sw_composite_and_show();
 }
 
 /*
@@ -4383,6 +4431,27 @@ static void update_repaint(u64 now)
 		cdp_repaint(want);
 		on = want;
 	}
+	/* Software WebRender (Firefox): redraw cached frame when cursor moves or + overlay changes. */
+	if (window_surface == EGL_NO_SURFACE && sw_last_frame) {
+		static int prev_cx = -1, prev_cy = -1, prev_shown = -1, prev_ov = -1;
+		static unsigned prev_ser = 0;
+		static u64 last_sw_draw = 0;
+		int cx = 0, cy = 0, ox = 0, oy = 0, ow = 0, oh = 0;
+		unsigned ser = 0;
+		int shown = cursor_shown && !overlay_is_open() && wl_pointer_at(&cx, &cy);
+		int ov = overlay_picture(&ox, &oy, &ow, &oh, &ser) != NULL;
+		if ((shown != prev_shown || (shown && (cx != prev_cx || cy != prev_cy)) ||
+		     ov != prev_ov || (ov && ser != prev_ser)) &&
+		    now - last_sw_draw > 15000000ULL) {
+			prev_cx = cx;
+			prev_cy = cy;
+			prev_shown = shown;
+			prev_ov = ov;
+			prev_ser = ser;
+			last_sw_draw = now;
+			sw_composite_and_show();
+		}
+	}
 }
 
 static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height)
@@ -5022,7 +5091,6 @@ static void run(void *arg)
 		"MOZ_ENABLE_WAYLAND=1",
 		"MOZ_DISABLE_WAYLAND_PROXY=1",
 		"MOZ_FORCE_DISABLE_E10S=1",
-		"MOZ_DISABLE_CONTENT_SANDBOX=1",
 		"MOZ_DISABLE_GMP_SANDBOX=1",
 		"MOZ_DISABLE_RDD_SANDBOX=1",
 		"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
