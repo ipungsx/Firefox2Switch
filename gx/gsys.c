@@ -585,7 +585,7 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		int n = __atomic_add_fetch(&serial, 1, __ATOMIC_SEQ_CST), at = strlen(path);
 		long mfd;
 
-		if (f->x[1] & ~0x1fUL)     /* programs test for memfd with bad flags */
+		if (((uint32_t)f->x[1]) & ~0x1fU)     /* programs test for memfd with bad flags */
 			return -GX_EINVAL;
 		for (int digit = 100000000; digit; digit /= 10)
 			path[at++] = '0' + n / digit % 10;
@@ -686,9 +686,31 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		if (fd >= 0 && fd <= 2)
 			return 0;
 		break;
-	case 56:                           /* openat */
+	case 56: {                         /* openat */
+		const char *p = (const char *)f->x[1];
+		if (p && gx_stack_hi > gx_stack_lo &&
+		    (!strcmp(p, "/proc/self/maps") ||
+		     (!strncmp(p, "/proc/", 6) && strlen(p) > 11 && !strcmp(p + strlen(p) - 5, "/maps")))) {
+			static int mserial;
+			char mpath[64] = "/dev/shm/gx-maps-";
+			char mbuf[128];
+			int n = __atomic_add_fetch(&mserial, 1, __ATOMIC_SEQ_CST), at = strlen(mpath);
+			for (int digit = 100000000; digit; digit /= 10)
+				mpath[at++] = '0' + n / digit % 10;
+			mpath[at] = 0;
+			long mfd = lkl_sys_open(mpath, LKL_O_RDWR | LKL_O_CREAT | LKL_O_EXCL, 0600);
+			if (mfd >= 0) {
+				lkl_sys_unlink(mpath);
+				int len = snprintf(mbuf, sizeof(mbuf),
+						   "%012lx-%012lx rw-p 00000000 00:00 0          [stack]\n",
+						   (unsigned long)gx_stack_lo, (unsigned long)gx_stack_hi);
+				lkl_sys_pwrite64(mfd, mbuf, len, 0);
+				return mfd;
+			}
+		}
 		params[2] = translate_open_flags(params[2]);
 		break;
+	}
 	}
 	return lkl_syscall(nr, params);
 }

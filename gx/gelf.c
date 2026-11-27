@@ -116,6 +116,7 @@ static uint64_t push_bytes(uint64_t *top, const void *data, size_t len)
 }
 
 char gx_exe_path[256];
+uint64_t gx_stack_lo, gx_stack_hi;
 
 int gx_exec(const char *path, int argc, char **argv, char **envp)
 {
@@ -143,6 +144,8 @@ int gx_exec(const char *path, int argc, char **argv, char **envp)
 	stack = gmem_mmap(0, STACK_SIZE, GX_PROT_READ | GX_PROT_WRITE, GX_MAP_ANONYMOUS, -1, 0);
 	if (stack < 0)
 		return -1;
+	gx_stack_lo = (uint64_t)stack;
+	gx_stack_hi = (uint64_t)stack + STACK_SIZE;
 	top = stack + STACK_SIZE;
 
 	while (envp && envp[envc])

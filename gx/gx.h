@@ -119,7 +119,8 @@ struct gx_image {
 };
 int gelf_load(const char *path, struct gx_image *img);
 int gx_exec(const char *path, int argc, char **argv, char **envp);
-extern char gx_exe_path[256];   /* what /proc/self/exe points to */
+extern char gx_exe_path[256];
+extern uint64_t gx_stack_lo, gx_stack_hi;   /* what /proc/self/exe points to */
 
 /* gsys.c */
 long gx_do_syscall(struct gx_frame *frame);

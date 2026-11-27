@@ -68,7 +68,7 @@
 #define GX_DIR "sdmc:/switch/Firefox2Switch"
 #define DEFAULT_COMMAND \
 	"-w -c3 @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
-	"--no-remote --profile /root/profile --width 1280 --height 720 " \
+	"--no-remote --profile /root --width 1280 --height 720 " \
 	"https://www.google.com/"
 /* The kernel's memory holds every file that is not on the root image (its
  * /tmp, a browser's profile and cache) and its network buffers: a browser on
@@ -5020,6 +5020,7 @@ static void run(void *arg)
 		"WAYLAND_DISPLAY=wayland-0",
 		"GDK_BACKEND=wayland",
 		"MOZ_ENABLE_WAYLAND=1",
+		"MOZ_DISABLE_WAYLAND_PROXY=1",
 		"MOZ_FORCE_DISABLE_E10S=1",
 		"MOZ_DISABLE_CONTENT_SANDBOX=1",
 		"MOZ_DISABLE_GMP_SANDBOX=1",

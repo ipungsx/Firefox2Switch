@@ -19,7 +19,7 @@ FIREFOX_BIN=$FIREFOX_DIR/firefox-esr
 [ -x "$FIREFOX_BIN" ] || { echo "no arm64 firefox-esr in this container"; exit 1; }
 
 # Single-process + Wayland + no-sandbox flags for Horizon OS / gx (no fork()).
-FULL_FLAGS="--no-remote --profile /root/profile --width 1280 --height 720"
+FULL_FLAGS="--no-remote --profile /root --width 1280 --height 720"
 # Address bar coordinates for gx (-A)
 FULL_ADDRESS=220,44,1080,78
 
@@ -30,13 +30,18 @@ if [ ! -e "$IMAGE" ] || [ "$0" -nt "$IMAGE" ] || [ "$FIREFOX_BIN" -nt "$IMAGE" ]
 	mkdir -p "$ROOT/usr/lib/aarch64-linux-gnu"
 
 	cp -a "$FIREFOX_DIR" "$ROOT/usr/lib/" || exit 1
-	# Ensure defaults/pref exists for Switch single-process & low-RAM settings
-	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref"
+	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref" "$ROOT/etc/firefox-esr"
 	cat >"$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" <<'EOF'
-// Firefox2Switch: single-process & low-memory configuration for Nintendo Switch (LKL + gx)
+// Firefox2Switch: single-process (non-e10s, non-Fission) & low-memory config for Nintendo Switch (LKL + gx)
 pref("browser.tabs.remote.autostart", false);
 pref("browser.tabs.remote.autostart.2", false);
 pref("browser.tabs.remote.force-disable", true);
+pref("browser.tabs.remote.separateFileUriProcess", false);
+pref("browser.tabs.remote.separatePrivilegedMozillaWebContentProcess", false);
+pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+pref("fission.autostart", false);
+pref("fission.autostart.session", false);
+pref("extensions.webextensions.remote", false);
 pref("dom.ipc.processCount", 1);
 pref("layers.gpu-process.enabled", false);
 pref("media.rdd-process.enabled", false);
@@ -61,6 +66,7 @@ pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
 pref("ui.systemUsesDarkTheme", 1);
 EOF
+	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"
 
 	# Collect every shared library needed by firefox-esr and its internal .so modules
 	echo "== collecting arm64 shared libraries"
@@ -114,6 +120,7 @@ EOF
 			$QEMU "$ARM64_LIB/glib-2.0/glib-compile-schemas" "$ROOT/usr/share/glib-2.0/schemas" 2>/dev/null || true
 		fi
 	fi
+	[ -d /usr/share/mime ] && cp -rL /usr/share/mime "$ROOT/usr/share/" || true
 
 	# Replace libEGL / libGLESv2 with gx host GPU shims
 	for lib in libEGL.so.1 libGLESv2.so.2; do
@@ -176,6 +183,10 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 	echo "hosts: files dns" >"$ROOT/etc/nsswitch.conf"
 	echo "nameserver 10.0.2.3" >"$ROOT/etc/resolv.conf"
 	echo "0123456789abcdef0123456789abcdef" >"$ROOT/etc/machine-id"
+	if [ -d /usr/share/X11/xkb ]; then
+		mkdir -p "$ROOT/usr/share/X11"
+		cp -rL /usr/share/X11/xkb "$ROOT/usr/share/X11/" || exit 1
+	fi
 	if command -v xkbcli >/dev/null; then
 		xkbcli compile-keymap --layout us >"$ROOT/usr/share/gx/keymap.xkb" || exit 1
 	fi
