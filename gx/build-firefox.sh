@@ -1,0 +1,225 @@
+#!/bin/bash
+# Builds the ext4 root filesystem for real Debian arm64 Firefox ESR (Gecko +
+# SpiderMonkey + WebRender) running natively inside gx/LKL on Nintendo Switch,
+# and supports running it on the PC test bench under qemu-aarch64-static.
+#
+#   docker exec f2s-gx bash /project/gx/build-firefox.sh [full [url]]
+set -u
+
+SRC=$(cd "$(dirname "$0")" && pwd)
+OUT=${OUT:-/work/gx-out}
+ROOT=$OUT/firefox-root
+IMAGE=$OUT/firefox-full-switch.ext4
+QEMU=qemu-aarch64-static
+ARM64_LIB=/usr/lib/aarch64-linux-gnu
+ARM64_LD=$ARM64_LIB/ld-linux-aarch64.so.1
+FIREFOX_DIR=/usr/lib/firefox-esr
+FIREFOX_BIN=$FIREFOX_DIR/firefox-esr
+
+[ -x "$FIREFOX_BIN" ] || { echo "no arm64 firefox-esr in this container"; exit 1; }
+
+# Single-process + Wayland + no-sandbox flags for Horizon OS / gx (no fork()).
+FULL_FLAGS="--no-remote --profile /root/profile --width 1280 --height 720"
+# Address bar coordinates for gx (-A)
+FULL_ADDRESS=220,44,1080,78
+
+if [ ! -e "$IMAGE" ] || [ "$0" -nt "$IMAGE" ] || [ "$FIREFOX_BIN" -nt "$IMAGE" ]; then
+	echo "== firefox-esr root filesystem"
+	rm -rf "$ROOT"
+	mkdir -p "$ROOT"/{proc,sys,dev,tmp,run,root,lib,etc/ssl/certs,usr/lib,usr/share/gx,usr/share/fonts,usr/share/glib-2.0}
+	mkdir -p "$ROOT/usr/lib/aarch64-linux-gnu"
+
+	cp -a "$FIREFOX_DIR" "$ROOT/usr/lib/" || exit 1
+	# Ensure defaults/pref exists for Switch single-process & low-RAM settings
+	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref"
+	cat >"$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" <<'EOF'
+// Firefox2Switch: single-process & low-memory configuration for Nintendo Switch (LKL + gx)
+pref("browser.tabs.remote.autostart", false);
+pref("browser.tabs.remote.autostart.2", false);
+pref("browser.tabs.remote.force-disable", true);
+pref("dom.ipc.processCount", 1);
+pref("layers.gpu-process.enabled", false);
+pref("media.rdd-process.enabled", false);
+pref("media.utility-process.enabled", false);
+pref("network.process.enabled", false);
+pref("security.sandbox.content.level", 0);
+pref("security.sandbox.gmp.level", 0);
+pref("security.sandbox.rdd.level", 0);
+pref("security.sandbox.socket.level", 0);
+pref("browser.cache.disk.capacity", 32768);
+pref("browser.cache.memory.capacity", 32768);
+pref("browser.sessionhistory.max_total_viewers", 1);
+pref("browser.shell.checkDefaultBrowser", false);
+pref("browser.startup.homepage_override.mstone", "ignore");
+pref("browser.aboutwelcome.enabled", false);
+pref("datareporting.policy.dataSubmissionEnabled", false);
+pref("datareporting.healthreport.uploadEnabled", false);
+pref("toolkit.telemetry.enabled", false);
+pref("app.update.enabled", false);
+pref("extensions.pocket.enabled", false);
+pref("widget.dmabuf.force-enabled", false);
+pref("gfx.webrender.software", true);
+pref("ui.systemUsesDarkTheme", 1);
+EOF
+
+	# Collect every shared library needed by firefox-esr and its internal .so modules
+	echo "== collecting arm64 shared libraries"
+	LIBS_LIST=$(mktemp)
+	for bin in "$FIREFOX_BIN" "$FIREFOX_DIR"/*.so; do
+		[ -e "$bin" ] || continue
+		$QEMU $ARM64_LD --library-path "$FIREFOX_DIR:$ARM64_LIB" --list "$bin" 2>/dev/null \
+			| awk '$2 == "=>" && $3 ~ /^\// { print $3 }' >>"$LIBS_LIST"
+	done
+	# Add runtime-loaded GTK3, Wayland, NSS, and GdkPixbuf libraries
+	for extra in \
+		$ARM64_LIB/libsoftokn3.so $ARM64_LIB/libfreebl3.so $ARM64_LIB/libfreeblpriv3.so \
+		$ARM64_LIB/libnssckbi.so $ARM64_LIB/libnssdbm3.so $ARM64_LIB/libsqlite3.so.0 \
+		$ARM64_LIB/libnss_*.so.2 $ARM64_LIB/libgcc_s.so.1 \
+		$ARM64_LIB/libwayland-client.so.0 $ARM64_LIB/libwayland-egl.so.1 $ARM64_LIB/libwayland-cursor.so.0 \
+		$ARM64_LIB/libgtk-3.so.0 $ARM64_LIB/libgdk-3.so.0 $ARM64_LIB/libxkbcommon.so.0 \
+		$ARM64_LIB/libdbus-1.so.3 $ARM64_LIB/libdbus-glib-1.so.2 \
+		$ARM64_LIB/libepoxy.so.0 $ARM64_LIB/libatk-1.0.so.0 $ARM64_LIB/libatk-bridge-2.0.so.0; do
+		[ -e "$extra" ] && echo "$extra" >>"$LIBS_LIST"
+	done
+
+	sort -u "$LIBS_LIST" | while read -r lib; do
+		[ -e "$lib" ] || continue
+		# Skip libraries already inside /usr/lib/firefox-esr
+		case "$lib" in
+			/usr/lib/firefox-esr/*) continue ;;
+		esac
+		cp -L "$lib" "$ROOT/lib/" || true
+	done
+	rm -f "$LIBS_LIST"
+
+	cp -L $ARM64_LD "$ROOT/lib/ld-linux-aarch64.so.1" || exit 1
+
+	# GdkPixbuf loaders & GLib schemas (needed by GTK3 UI)
+	if [ -d "$ARM64_LIB/gdk-pixbuf-2.0" ]; then
+		cp -rL "$ARM64_LIB/gdk-pixbuf-2.0" "$ROOT/usr/lib/aarch64-linux-gnu/" || true
+		for loader in "$ARM64_LIB"/gdk-pixbuf-2.0/*/loaders/*.so; do
+			[ -e "$loader" ] || continue
+			$QEMU $ARM64_LD --list "$loader" 2>/dev/null \
+				| awk '$2 == "=>" && $3 ~ /^\// { print $3 }' \
+				| while read -r l; do [ -e "$l" ] && cp -nL "$l" "$ROOT/lib/" || true; done
+		done
+		if [ -x "$ARM64_LIB/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" ]; then
+			$QEMU "$ARM64_LIB/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" \
+				>"$ROOT/usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache" 2>/dev/null || true
+		fi
+	fi
+	if [ -d /usr/share/glib-2.0/schemas ]; then
+		cp -rL /usr/share/glib-2.0/schemas "$ROOT/usr/share/glib-2.0/" || true
+		if [ -x "$ARM64_LIB/glib-2.0/glib-compile-schemas" ]; then
+			$QEMU "$ARM64_LIB/glib-2.0/glib-compile-schemas" "$ROOT/usr/share/glib-2.0/schemas" 2>/dev/null || true
+		fi
+	fi
+
+	# Replace libEGL / libGLESv2 with gx host GPU shims
+	for lib in libEGL.so.1 libGLESv2.so.2; do
+		[ ! -e "$OUT/sysroot/lib/$lib" ] || cp "$OUT/sysroot/lib/$lib" "$ROOT/lib/" || exit 1
+	done
+	[ ! -e "$OUT/sysroot/lib/libgxvideo.so" ] || cp "$OUT/sysroot/lib/libgxvideo.so" "$ROOT/lib/" || exit 1
+
+	# Build gx's ALSA shim (libasound.so.2) matching Firefox's snd_* imports
+	CC=aarch64-linux-gnu-gcc
+	A=$OUT/asound
+	mkdir -p "$A"
+	for bin in "$FIREFOX_BIN" "$FIREFOX_DIR/libxul.so" "$FIREFOX_DIR/libmozsqlite3.so"; do
+		[ -e "$bin" ] && aarch64-linux-gnu-readelf --dyn-syms -W "$bin" 2>/dev/null
+	done | awk '$7 == "UND" && $8 ~ /^snd_/ { sub(/ \([0-9]+\)$/, ""); print $8 }' | sort -u >"$A/imports"
+	# Fallback default ALSA symbols if libxul loads libasound dynamically via dlopen
+	if [ ! -s "$A/imports" ]; then
+		cat >"$A/imports" <<'EOF'
+snd_pcm_open@ALSA_0.9
+snd_pcm_close@ALSA_0.9
+snd_pcm_hw_params_malloc@ALSA_0.9
+snd_pcm_hw_params_free@ALSA_0.9
+snd_pcm_hw_params_any@ALSA_0.9
+snd_pcm_hw_params_set_access@ALSA_0.9
+snd_pcm_hw_params_set_format@ALSA_0.9
+snd_pcm_hw_params_set_channels@ALSA_0.9
+snd_pcm_hw_params_set_rate_near@ALSA_0.9.0rc4
+snd_pcm_hw_params@ALSA_0.9
+snd_pcm_prepare@ALSA_0.9
+snd_pcm_writei@ALSA_0.9
+snd_pcm_avail_update@ALSA_0.9
+snd_pcm_delay@ALSA_0.9
+snd_pcm_drop@ALSA_0.9
+snd_pcm_drain@ALSA_0.9
+snd_pcm_recover@ALSA_0.9
+snd_pcm_state@ALSA_0.9
+snd_strerror@ALSA_0.9
+EOF
+	fi
+	echo 'GX_THUNK(gx_audio_stream_open) GX_THUNK(gx_audio_stream_write) GX_THUNK(gx_audio_stream_queued)
+GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"$A/host.list"
+	$CC -O2 -g -Wall -fPIC -c "$SRC/guest/asound.c" -o "$A/asound.o" || exit 1
+	$CC -O2 -g -Wall -fPIC -DGX_LIST="\"$A/host.list\"" -c "$SRC/guest/hostlib.c" -o "$A/host.o" || exit 1
+	aarch64-linux-gnu-nm --defined-only "$A/asound.o" | awk '{ print $3 }' >"$A/have"
+	sed 's/@.*//' "$A/imports" | grep -vxFf "$A/have" | awk '
+		/_sizeof$/ { print "unsigned long " $0 "(void) { return 64; }"; next }
+		/_open$/   { print "long " $0 "(void) { return -2; }"; next }
+		           { print "long " $0 "(void) { return -38; }" }' >"$A/rest.c"
+	awk -F@ '{ v = $2 == "" ? "ALSA_0.9" : $2; names[v] = names[v] " " $1 ";" }
+		END { for (v in names) print v " { global:" names[v] (v == "ALSA_0.9" ? " local: *;" : "") " };" }' \
+		"$A/imports" >"$A/versions"
+	$CC -shared -Wl,-soname,libasound.so.2 -Wl,--version-script="$A/versions" \
+		"$A/asound.o" "$A/host.o" "$A/rest.c" -o "$ROOT/lib/libasound.so.2" || exit 1
+
+	cp -rL /usr/share/fonts/truetype "$ROOT/usr/share/fonts/" || exit 1
+	cp -rL /etc/fonts "$ROOT/etc/" || exit 1
+	cp -L /etc/ssl/certs/ca-certificates.crt "$ROOT/etc/ssl/certs/" || exit 1
+	echo "root:x:0:0:root:/root:/bin/sh" >"$ROOT/etc/passwd"
+	echo "root:x:0:" >"$ROOT/etc/group"
+	echo "127.0.0.1 localhost" >"$ROOT/etc/hosts"
+	echo "hosts: files dns" >"$ROOT/etc/nsswitch.conf"
+	echo "nameserver 10.0.2.3" >"$ROOT/etc/resolv.conf"
+	echo "0123456789abcdef0123456789abcdef" >"$ROOT/etc/machine-id"
+	if command -v xkbcli >/dev/null; then
+		xkbcli compile-keymap --layout us >"$ROOT/usr/share/gx/keymap.xkb" || exit 1
+	fi
+	cat >"$ROOT/usr/share/gx/page.html" <<'EOF'
+<!doctype html><html><head><title>Firefox2Switch Test</title>
+<style>body{background:#1C1B22;color:#FBFBFE;font:36px sans-serif;padding:40px}
+.box{width:380px;height:110px;background:linear-gradient(90deg,#FF7139,#9059FF);border-radius:18px;margin:20px 0}</style></head>
+<body><h1>Firefox2Switch (Gecko Native)</h1><div class="box"></div><p id="js"></p>
+<script>document.getElementById("js").textContent = "SpiderMonkey JS OK: " + navigator.userAgent;</script>
+</body></html>
+EOF
+
+	size=$(( $(du -sm "$ROOT" | cut -f1) * 21 / 20 + 24 ))
+	rm -f "$IMAGE"
+	mke2fs -q -t ext4 -O ^has_journal -d "$ROOT" "$IMAGE" "${size}M" || exit 1
+	echo "$IMAGE: ${size} MB"
+
+	# Empty profile image packed for Switch first-run unpacking
+	rm -f "$OUT/profile.ext4" "$OUT/profile.ext4.gz"
+	mke2fs -q -t ext4 -L profile "$OUT/profile.ext4" 256M || exit 1
+	gzip -9 -k "$OUT/profile.ext4" || exit 1
+
+	# Command line for build-nx.sh / host_nx.c
+	echo "-A$FULL_ADDRESS -e HOME=/root -e GDK_BACKEND=wayland -e MOZ_ENABLE_WAYLAND=1 -e MOZ_FORCE_DISABLE_E10S=1 -e MOZ_DISABLE_CONTENT_SANDBOX=1 -e MOZ_DISABLE_GMP_SANDBOX=1 -e MOZ_DISABLE_RDD_SANDBOX=1 -e MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 -e MOZ_DISABLE_UTILITY_SANDBOX=1 -e LD_LIBRARY_PATH=/usr/lib/firefox-esr:/lib /usr/lib/firefox-esr/firefox-esr $FULL_FLAGS" >"$OUT/firefox-full.cmd"
+fi
+
+[ -z "${NO_TESTS:-}" ] || exit 0
+
+if [ "${1:-}" = full ]; then
+	shift
+	rm -rf "$OUT/firefox-frames"
+	mkdir -p "$OUT/firefox-frames"
+	export GX_FRAMES=$OUT/firefox-frames GX_INPUT=${GX_INPUT:-}
+	[ -z "${GX_FRESH:-}" ] || rm -f "$OUT/profile-pc.ext4"
+	[ -e "$OUT/profile-pc.ext4" ] || cp "$OUT/profile.ext4" "$OUT/profile-pc.ext4" || exit 1
+	exec timeout ${GX_TIMEOUT:-120} $QEMU "$OUT/gx" ${GX_TRACE:+-t} -n -w -b -A $FULL_ADDRESS \
+		-p "$OUT/profile-pc.ext4" \
+		-e HOME=/root -e XDG_RUNTIME_DIR=/run -e WAYLAND_DISPLAY=wayland-0 \
+		-e GDK_BACKEND=wayland -e MOZ_ENABLE_WAYLAND=1 -e MOZ_FORCE_DISABLE_E10S=1 \
+		-e MOZ_DISABLE_CONTENT_SANDBOX=1 -e MOZ_DISABLE_GMP_SANDBOX=1 \
+		-e MOZ_DISABLE_RDD_SANDBOX=1 -e MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 \
+		-e MOZ_DISABLE_UTILITY_SANDBOX=1 \
+		-e LD_LIBRARY_PATH=/usr/lib/firefox-esr:/lib \
+		"$IMAGE" \
+		/usr/lib/firefox-esr/firefox-esr $FULL_FLAGS \
+		"${@:-file:///usr/share/gx/page.html}"
+fi

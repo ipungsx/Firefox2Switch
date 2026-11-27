@@ -1,9 +1,12 @@
+gx/dist-nx/
+gx/dist-nx2/
 build/
+*.nro
 *.elf
 *.nacp
-*.nro
-*.nso
-*.pfs0
 *.map
-test_core
-firefox2switch_data.json
+*.ext4
+*.ext4.gz
+*.log
+*.o
+*.a

@@ -1,4 +1,4 @@
-name: Build Firefox2Switch (.nro)
+name: Build Firefox2Switch (Native Firefox ESR on LKL+gx)
 
 on:
   push:
@@ -12,29 +12,76 @@ permissions:
   contents: write
 
 jobs:
-  build-switch:
+  build-firefox2switch:
     runs-on: ubuntu-latest
-    container:
-      image: devkitpro/devkita64:latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Firefox2Switch.nro
-        run: make -j$(nproc)
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
 
-      - name: Publish Release Asset
+      - name: Build Firefox ARM64 Docker image
+        run: docker build -t firefox2switch-gx gx/docker
+
+      - name: Clone LKL Linux kernel
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          git clone --depth 1 https://github.com/lkl/linux.git "$RUNNER_TEMP/work/linux"
+
+      - name: Build LKL, gx sysroot, and firefox-full-switch.ext4
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -v "$RUNNER_TEMP/work:/work" \
+            firefox2switch-gx bash -c "set -eu; \
+              bash /project/gx/build-lkl.sh && \
+              NO_TESTS=1 bash /project/gx/build-pc.sh && \
+              NO_TESTS=1 bash /project/gx/build-firefox.sh"
+
+      - name: Build Nintendo Switch Firefox2Switch.nro
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -v "$RUNNER_TEMP/work:/work" \
+            devkitpro/devkita64:latest bash -c "set -eu; \
+              apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 git && \
+              git config --global --add safe.directory '*' && \
+              bash /project/gx/build-nx.sh"
+
+      - name: Prepare Release assets and checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p release-out
+          cp gx/dist-nx/switch/Firefox2Switch/Firefox2Switch.nro release-out/Firefox2Switch.nro
+          cp gx/dist-nx/switch/Firefox2Switch/firefox-full.ext4 release-out/firefox-full.ext4
+          NRO_SIZE=$(stat -c%s release-out/Firefox2Switch.nro)
+          NRO_SHA=$(sha256sum release-out/Firefox2Switch.nro | awk '{print $1}')
+          IMG_SIZE=$(stat -c%s release-out/firefox-full.ext4)
+          IMG_SHA=$(sha256sum release-out/firefox-full.ext4 | awk '{print $1}')
+          cat > release-notes.md <<EOF
+          ## Firefox2Switch ${GITHUB_REF_NAME}
+
+          Native Mozilla Firefox ESR (Debian ARM64 — real Gecko + SpiderMonkey + WebRender) running inside Horizon OS via LKL + gx.
+
+          ### Installation
+          1. Download \`Firefox2Switch.nro\` (and optionally \`firefox-full.ext4\`) below.
+          2. Copy to \`sdmc:/switch/Firefox2Switch/\`.
+          3. Create a **39-bit Forwarder** using **Sphaira** (\`X\` -> Install Forwarder -> Address Space: \`39-bit\` -> Create Forwarder) and launch from the HOME menu.
+
+          ### Manifest (auto-updater)
+          file=Firefox2Switch.nro ${NRO_SIZE} ${NRO_SHA}
+          file=firefox-full.ext4 ${IMG_SIZE} ${IMG_SHA}
+          EOF
+
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: "Firefox2Switch ${{ github.ref_name }}"
-          body: |
-            ## Firefox2Switch ${{ github.ref_name }}
-
-            Native Nintendo Switch homebrew browser (`.nro`) inspired by Firefox for Android (Fenix).
-
-            ### Installation
-            1. Download `Firefox2Switch.nro` below.
-            2. Copy to `sdmc:/switch/Firefox2Switch/Firefox2Switch.nro`.
-            3. Launch via Homebrew Menu (Title Override recommended for full memory & Switch WebKit Applet support).
-          files: Firefox2Switch.nro
+          body_path: release-notes.md
+          files: |
+            release-out/Firefox2Switch.nro
+            release-out/firefox-full.ext4
