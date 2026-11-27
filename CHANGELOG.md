@@ -2,6 +2,13 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.8]
+
+### Changed (Ultra-Light 30 FPS Switch Profile)
+- **30 FPS page rendering** (`layout.frame_rate = 30`, Wayland `FRAME_NS = 33.3 ms`) to cut WebRender CPU load in half while keeping the hardware-composited arrow cursor smooth at 60 FPS.
+- **Ultra-low thread & background activity**: Disabled RemoteSettings background polling (`IndexedDB IO` sync spikes), OCSP checks, captive-portal/connectivity services, system add-on/blocklist updates, bfcache (`max_total_viewers = 0`), and AV1 software decoding (YouTube serves lighter H.264/VP9 instead).
+- **Tighter resource limits**: Set `dom.maxHardwareConcurrency = 1`, `javascript.options.helper_thread_count = 1`, `network.http.max-connections = 6`, `ui.prefersReducedMotion = 1`, `general.smoothScroll = false`, and 64 MB RAM cache.
+
 ## [v2.0.7]
 
 ### Fixed
