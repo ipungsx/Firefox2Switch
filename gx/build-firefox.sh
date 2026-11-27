@@ -107,6 +107,18 @@ pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
 pref("dom.max_script_run_time", 0);
 pref("dom.max_chrome_script_run_time", 0);
+// Switch hardware stability: avoid SpiderMonkey JIT W^X faults & stay under Horizon's 96-thread limit
+pref("javascript.options.ion", false);
+pref("javascript.options.baselinejit", false);
+pref("javascript.options.wasm_ionjit", false);
+pref("javascript.options.wasm_baselinejit", false);
+pref("javascript.options.mem.high_water_mark", 64);
+pref("image.multithreaded_decoding.limit", 1);
+pref("dom.workers.maxPerDomain", 2);
+pref("network.http.max-connections", 24);
+pref("network.http.max-persistent-connections-per-server", 4);
+// Use Firefox for Android Mobile User-Agent so YouTube/Google serve lightweight mobile layouts
+pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) Gecko/153.0 Firefox/153.0");
 pref("ui.systemUsesDarkTheme", 1);
 EOF
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"

@@ -5027,6 +5027,8 @@ static void run(void *arg)
 		"MOZ_DISABLE_RDD_SANDBOX=1",
 		"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
 		"MOZ_DISABLE_UTILITY_SANDBOX=1",
+		"RAYON_NUM_THREADS=1",
+		"OMP_NUM_THREADS=1",
 		NULL,
 	};
 	struct __lkl__kernel_timespec now = { .tv_sec = time(NULL) };
