@@ -171,6 +171,7 @@ int host_shared_map(int handle, void *addr, size_t len, int prot);
 void host_shared_unmap(int handle, void *addr, size_t len);
 void host_shared_free(int handle);
 int host_thread_start(void (*fn)(void *), void *arg);
+int host_thread_budget(int critical);
 void host_thread_exit(void) __attribute__((noreturn));
 void host_yield(void);
 /* Makes the calling thread one of the kernel's for as long as it is in a

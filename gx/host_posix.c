@@ -182,6 +182,36 @@ static void *thread_start(void *p)
 	return NULL;
 }
 
+static int posix_sim_threads(void)
+{
+	FILE *f = fopen("/proc/self/status", "r");
+	char line[128];
+	int n = 0;
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "Threads: %d", &n) == 1)
+			break;
+	}
+	fclose(f);
+	return n;
+}
+
+int host_thread_budget(int critical)
+{
+	static int sim = -1;
+
+	if (sim < 0)
+		sim = getenv("GX_SIM_SWITCH_THREADS") != NULL;
+	if (!sim)
+		return 1;
+	int cur = posix_sim_threads();
+	if (critical)
+		return cur < 96;
+	return cur < 90;
+}
+
 int host_thread_start(void (*fn)(void *), void *arg)
 {
 	struct start *s = malloc(sizeof(*s));

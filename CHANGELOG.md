@@ -2,6 +2,13 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.6]
+
+### Fixed
+- **Clicks (`A` button) & Touchscreen taps not working in Firefox**: Firefox binds `wl_seat` twice (first by GTK3 for all UI input, second by Gecko's internal Wayland helper). Previously, the second `wl_seat` overwrote GTK3's `wl_pointer`, `wl_keyboard`, and `wl_touch` IDs so zero clicks, taps, scrolls, or keystrokes ever reached GTK3. The compositor now tracks all bound seats and keeps GTK3's primary seat active.
+- **Horizon OS 96-thread crash (`0x10801` / `wr_window_new`)**: Added `host_thread_budget()` to reserve the top 12 of Horizon OS's 96 threads exclusively for critical rendering threads (`Renderer`, `Compositor`, `WR*`). Non-critical background pools (`BgIOThreadPool`, `IndexedDB IO`, `StreamTrans`, `DNS Resolver`, etc.) now cleanly receive `EAGAIN` at 84 threads and reuse existing workers instead of starving WebRender.
+- **Firefox ESR enterprise policies**: Bundled `distribution/policies.json` and `browser/defaults/preferences/firefox2switch.js` to strictly enforce telemetry, SafeBrowsing, tracking protection, and form-history disablement.
+
 ## [v2.0.5]
 
 ### Added

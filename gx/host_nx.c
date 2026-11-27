@@ -1819,6 +1819,16 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
+/* Reserve the top 6 of Horizon OS's 96 threads for Renderer/Compositor/WebRender
+ * so background pools cleanly reuse workers via EAGAIN instead of starving wr_window_new(). */
+int host_thread_budget(int critical)
+{
+	if (critical)
+		return 1;
+	bury_threads();
+	return count_threads() < 90;
+}
+
 void host_thread_exit(void)
 {
 	struct start *s = (struct start *)threadGetSelf();
@@ -5178,10 +5188,6 @@ static void run(void *arg)
 		"MOZ_ENABLE_WAYLAND=1",
 		"MOZ_DISABLE_WAYLAND_PROXY=1",
 		"MOZ_FORCE_DISABLE_E10S=1",
-		"MOZ_DISABLE_GMP_SANDBOX=1",
-		"MOZ_DISABLE_RDD_SANDBOX=1",
-		"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
-		"MOZ_DISABLE_UTILITY_SANDBOX=1",
 		"RAYON_NUM_THREADS=1",
 		"OMP_NUM_THREADS=1",
 		"GTK_A11Y=none",

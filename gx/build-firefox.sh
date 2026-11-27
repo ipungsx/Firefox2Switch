@@ -88,7 +88,6 @@ pref("layers.gpu-process.enabled", false);
 pref("media.rdd-process.enabled", false);
 pref("media.utility-process.enabled", false);
 pref("network.process.enabled", false);
-pref("security.sandbox.content.level", 0);
 pref("security.sandbox.gmp.level", 0);
 pref("security.sandbox.rdd.level", 0);
 pref("security.sandbox.socket.level", 0);
@@ -174,6 +173,26 @@ pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) G
 pref("ui.systemUsesDarkTheme", 1);
 EOF
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"
+	mkdir -p "$ROOT/usr/share/firefox-esr/browser/defaults/preferences" "$ROOT/usr/share/firefox-esr/distribution"
+	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/usr/share/firefox-esr/browser/defaults/preferences/firefox2switch.js"
+	cat >"$ROOT/usr/share/firefox-esr/distribution/policies.json" <<'EOF'
+{
+  "policies": {
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePocket": true,
+    "DisableAppUpdate": true,
+    "DisableFeedbackCommands": true,
+    "DisableFirefoxAccounts": true,
+    "DisableFormHistory": true,
+    "OfferToSaveLogins": false,
+    "PasswordManagerEnabled": false,
+    "EnableTrackingProtection": { "Value": false, "Locked": true },
+    "NetworkPrediction": false,
+    "SearchSuggestEnabled": false
+  }
+}
+EOF
 
 	# Collect every shared library needed by firefox-esr and its internal .so modules
 	echo "== collecting arm64 shared libraries"

@@ -259,19 +259,25 @@ static void thread_main(void *arg)
 	gx_enter_frame(t->start, t);
 }
 
-static long do_clone(struct gx_frame *f)
+static long do_clone(struct gx_frame *f, struct gx_thread *self)
 {
 	uint64_t flags = f->x[0], stack = f->x[1], tls = f->x[3];
 	int *ptid = (int *)f->x[2], *ctid = (int *)f->x[4];
 	struct gx_thread *t = NULL;
 	struct gx_frame *child;
 	int slot = -1;
+	int critical;
 
 	if (!(flags & CLONE_VM) || !(flags & CLONE_THREAD) || !stack) {
 		host_log("gx: clone(%#lx) asks for a process, which is not supported\n",
 			 (unsigned long)flags);
 		return -GX_ENOSYS;
 	}
+	critical = self && (strncmp(self->name, "Renderer", 8) == 0 ||
+			    strncmp(self->name, "Compositor", 10) == 0 ||
+			    strncmp(self->name, "WR", 2) == 0);
+	if (!host_thread_budget(critical))
+		return -GX_EAGAIN;
 	lock();
 	for (int i = 0; i < GX_MAX_THREADS; i++) {
 		if (!thread_used[i]) {
@@ -514,7 +520,7 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 	case GX_SYS_HOSTCALL:
 		return f->x[0] ? (long)hostcall_missing : (long)gx_hostcall;
 
-	case 220: return do_clone(f);
+	case 220: return do_clone(f, self);
 	case 435: return -GX_ENOSYS;       /* clone3: glibc falls back to clone */
 	case 98:  return do_futex(f, self);
 	case 93:  do_exit_thread(self, (int)f->x[0]); return 0;

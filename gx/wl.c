@@ -101,8 +101,43 @@ static struct object objects[MAX_OBJECTS];
 static struct pool pools[MAX_POOLS];
 static int client = -1;
 static uint32_t serial = 1;
-static uint32_t main_surface, output_id, touch_id, pointer_id, pointer_inside;
+#define MAX_SEATS 8
+static uint32_t main_surface, output_id;
+static uint32_t touch_ids[MAX_SEATS], pointer_ids[MAX_SEATS], keyboard_ids[MAX_SEATS];
+static uint8_t pointer_entered[MAX_SEATS], keyboard_entered[MAX_SEATS];
+static uint32_t touch_id, pointer_id, pointer_inside;
 static uint32_t keyboard_id, keyboard_inside;
+
+static void seat_add(uint32_t *arr, uint8_t *entered, uint32_t id)
+{
+	for (int i = 0; i < MAX_SEATS; i++) {
+		if (!arr[i]) {
+			arr[i] = id;
+			if (entered)
+				entered[i] = 0;
+			return;
+		}
+	}
+}
+
+static void seat_del(uint32_t *arr, uint8_t *entered, uint32_t id)
+{
+	for (int i = 0; i < MAX_SEATS; i++) {
+		if (arr[i] == id) {
+			arr[i] = 0;
+			if (entered)
+				entered[i] = 0;
+		}
+	}
+}
+
+static uint32_t seat_first(const uint32_t *arr)
+{
+	for (int i = 0; i < MAX_SEATS; i++)
+		if (arr[i])
+			return arr[i];
+	return 0;
+}
 /* The pointer lock: the relative pointer told of moves, and the lock that is
  * on (0: none); where the pointer is when it is not locked. */
 static uint32_t relative_id, locked_id;
@@ -720,8 +755,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 	case T_SEAT:
 		if (opcode == 0) {
 			create(w[0], T_POINTER, o->version);
-			pointer_id = w[0];
-			pointer_inside = 0;
+			seat_add(pointer_ids, pointer_entered, w[0]);
+			if (!pointer_id) {
+				pointer_id = w[0];
+				pointer_inside = 0;
+			}
 		} else if (opcode == 1) {
 			/* The key map is a file of the guest's (a standard one,
 			 * put there when its root was made); without it, a key
@@ -730,8 +768,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			struct lkl_stat st;
 
 			create(w[0], T_KEYBOARD, o->version);
-			keyboard_id = w[0];
-			keyboard_inside = 0;
+			seat_add(keyboard_ids, keyboard_entered, w[0]);
+			if (!keyboard_id) {
+				keyboard_id = w[0];
+				keyboard_inside = 0;
+			}
 			has_keymap = map >= 0 && !lkl_sys_fstat(map, &st) && st.st_size > 0;
 			if (!has_keymap) {
 				if (map >= 0)
@@ -749,7 +790,9 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			keyboard_focus();
 		} else if (opcode == 2) {
 			create(w[0], T_TOUCH, o->version);
-			touch_id = w[0];
+			seat_add(touch_ids, NULL, w[0]);
+			if (!touch_id)
+				touch_id = w[0];
 		}
 		break;
 	case T_WM_BASE:
@@ -819,12 +862,19 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 	case T_POINTER:
 	case T_KEYBOARD:
 		if ((o->type == T_POINTER && opcode == 1) || (o->type != T_POINTER && opcode == 0)) {
+			seat_del(touch_ids, NULL, id);
+			seat_del(pointer_ids, pointer_entered, id);
+			seat_del(keyboard_ids, keyboard_entered, id);
 			if (id == touch_id)
-				touch_id = 0;
-			if (id == pointer_id)
-				pointer_id = 0;
-			if (id == keyboard_id)
-				keyboard_id = 0;
+				touch_id = seat_first(touch_ids);
+			if (id == pointer_id) {
+				pointer_id = seat_first(pointer_ids);
+				pointer_inside = 0;
+			}
+			if (id == keyboard_id) {
+				keyboard_id = seat_first(keyboard_ids);
+				keyboard_inside = 0;
+			}
 			delete_id(id);
 		}
 		break;
