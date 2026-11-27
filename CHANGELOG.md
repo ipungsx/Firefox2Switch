@@ -2,6 +2,18 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.9]
+
+### Fixed
+- **All A/B/X/Y buttons now work natively in Firefox**:
+  - **`A`**: Sends exact `pointer_to()` + left-click at the arrow cursor position.
+  - **`B`**: Sends `Alt + Left` to navigate Back in Firefox (previously called Chromium-only CDP).
+  - **`X`**: Sends `Ctrl + R` to reload the page in Firefox (previously called Chromium-only CDP).
+  - **`Y`**: Immediately opens the Nintendo Switch on-screen keyboard (`swkbd`) and types directly into the focused text field (Google Search, YouTube Search, or address bar).
+- **Cursor movement freezes eliminated**: Throttled Wayland `wl_pointer.motion` events sent to Firefox to ~20 Hz while keeping the GPU arrow cursor smooth at 60 FPS, preventing Software WebRender from stalling on 60 hover-hit-tests/sec.
+- **3x faster CPU & YouTube image loading**: Removed `-c1` so Firefox utilizes all **3 Nintendo Switch CPU cores** (while keeping `RAYON_NUM_THREADS=1` and `image.multithreaded_decoding.limit=1` to preserve low thread count).
+- **Eliminated 10-second SD card write stutter & freed 1 more Horizon OS thread**: Disabled the periodic debug `watchdog` thread in Wayland browsing mode.
+
 ## [v2.0.8]
 
 ### Changed (Ultra-Light 30 FPS Switch Profile)

@@ -68,7 +68,7 @@
  * log, and programs.txt if there is to be a menu. */
 #define GX_DIR "sdmc:/switch/Firefox2Switch"
 #define DEFAULT_COMMAND \
-	"-w -c1 @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
+	"-w @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
 	"--no-remote --profile /root --width 1280 --height 720 " \
 	"https://www.google.com/"
 /* The kernel's memory holds every file that is not on the root image (its
@@ -5896,8 +5896,8 @@ int main(int argc, char **argv)
 		know_thread(display_thread.handle, "display");
 		threadStart(&display_thread);
 	}
-	/* Watchdog at guest priority: periodically flushes logs to the SD card. */
-	if (R_SUCCEEDED(threadCreate(&watchdog_thread, watchdog, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
+	/* Watchdog at guest priority: only in console/debug mode (saves 1 Horizon thread & SD stutter). */
+	if (!wayland && R_SUCCEEDED(threadCreate(&watchdog_thread, watchdog, NULL, NULL, 0x10000, GUEST_PRIO, -2))) {
 		free_cores(watchdog_thread.handle);
 		know_thread(watchdog_thread.handle, "watchdog");
 		threadStart(&watchdog_thread);

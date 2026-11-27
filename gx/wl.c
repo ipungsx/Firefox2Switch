@@ -1385,8 +1385,19 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			address_touched = host_now_ns();
 		break;
 	case CDP_BACK:
+		/* Firefox Back: Alt + Left Arrow (evdev 56 + 105) */
+		if (keyboard_id && keyboard_inside && has_keymap) {
+			event(keyboard_id, 3, "uuuu", serial++, ms, 56, 1);     /* left alt down */
+			event(keyboard_id, 4, "uuuuu", serial++, 8, 0, 0, 0);   /* alt modifier */
+			event(keyboard_id, 3, "uuuu", serial++, ms, 105, 1);    /* left arrow down */
+			event(keyboard_id, 3, "uuuu", serial++, ms, 105, 0);    /* left arrow up */
+			event(keyboard_id, 3, "uuuu", serial++, ms, 56, 0);     /* left alt up */
+			event(keyboard_id, 4, "uuuuu", serial++, 0, 0, 0, 0);
+		}
+		break;
 	case CDP_RELOAD:
-		cdp_page(in->type);
+		/* Firefox Reload: Ctrl + R (evdev 19) */
+		press_control(19, ms);
 		break;
 	case CDP_SCROLL:
 		if (pointer_id) {
@@ -1426,7 +1437,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	case CDP_BUTTON:
 		if (pointer_id) {
-			pointer_enter();
+			pointer_to(pointer_x, pointer_y, ms);
 			event(pointer_id, 3, "uuuu", serial++, ms, in->x, in->y);
 			pointer_frame();
 		}
@@ -1440,14 +1451,24 @@ static void input(const struct cdp_input *in, uint32_t ms)
 
 			event(relative_id, 0, "uuffff", (uint32_t)(us >> 32), (uint32_t)us, in->x, in->y,
 			      in->x, in->y);
+			pointer_frame();
 		} else {
+			/* Update local cursor coords at 60fps for smooth GPU arrow,
+			 * but throttle Wayland motion events to ~20Hz so Firefox
+			 * does not freeze from 60 hover-recomputes/sec. */
+			static uint64_t last_motion_ns;
+			uint64_t now_ns = host_now_ns();
+
 			pointer_x += in->x;
 			pointer_y += in->y;
 			pointer_x = pointer_x < 0 ? 0 : pointer_x >= wl_width ? wl_width - 1 : pointer_x;
 			pointer_y = pointer_y < 0 ? 0 : pointer_y >= wl_height ? wl_height - 1 : pointer_y;
-			event(pointer_id, 2, "uff", ms, pointer_x, pointer_y);
+			if (!last_motion_ns || now_ns - last_motion_ns >= 50000000ULL) {
+				last_motion_ns = now_ns;
+				event(pointer_id, 2, "uff", ms, pointer_x, pointer_y);
+				pointer_frame();
+			}
 		}
-		pointer_frame();
 		break;
 	case CDP_TEXT:
 		type_text(in->text, ms);
@@ -1456,24 +1477,19 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		press_key(in->x, 0, ms);
 		break;
 	case CDP_ACTIVATE:
-		/* Text is edited, anything else gets the Enter key; the page
-		 * knows which (cdp.c), and so does the main loop a moment
-		 * later. Enter if there is no asking. */
 		if (!cdp_activate())
 			press_key(28, 0, ms);
 		break;
-	case CDP_KEYBOARD:
-		/* The user asks for the keyboard: to go somewhere, so on the
-		 * address, reached the way a finger reaches it. */
-		if (touch_id) {
-			event(touch_id, 0, "uuuiff", serial++, ms, main_surface, 0,
-			      (address_left + address_right) / 2, (address_top + address_bottom) / 2);
-			event(touch_id, 3, "");
-			event(touch_id, 1, "uui", serial++, ms, 0);
-			event(touch_id, 3, "");
-			address_touched = host_now_ns();
+	case CDP_KEYBOARD: {
+		/* Y button: immediately open Switch on-screen keyboard and type into focused field. */
+		char buf[512] = "";
+		if (host_ask_text(buf, sizeof(buf)) && buf[0]) {
+			type_text(buf, ms);
+			press_key(28, 0, ms);
+			flush();
 		}
 		break;
+	}
 	case CDP_ENTER:
 		press_key(28, 0, ms);
 		break;
