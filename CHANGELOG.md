@@ -2,6 +2,12 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.7]
+
+### Fixed
+- **Crash on `mozStorage` (`formhistory.sqlite` / `ldr x8, [x21]` NULL deref)**: Removed the premature `EAGAIN` rejection at 90 threads in `host_thread_budget()` which caused Firefox's SQLite async thread creation to dereference a NULL thread pointer.
+- **Reduced Firefox DNS & SQLite thread usage (-8 to -10 threads)**: Capped `network.dns.max_high_priority_threads = 1` and `network.dns.max_any_priority_threads = 1` (previously spawned 7–10 `DNS Resolver` threads on Switch) and disabled `places.history.enabled` (eliminating 3+ `sqldb:places.sqlite` threads), keeping total Switch threads comfortably below Horizon OS's 96-thread ceiling without ever rejecting `clone()`.
+
 ## [v2.0.6]
 
 ### Fixed
