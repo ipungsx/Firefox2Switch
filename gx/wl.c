@@ -1236,6 +1236,7 @@ static void pointer_to(int x, int y, uint32_t ms)
 
 static void input(const struct cdp_input *in, uint32_t ms)
 {
+	static int touch_prev_y, touch_is_scroll;
 	/* Each finger is its own touch point: two make a pinch, which Chromium
 	 * zooms the page with. */
 	int f = in->finger >= 0 && in->finger < WL_FINGERS ? in->finger : 0;
@@ -1275,6 +1276,13 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				touch_dy[f] = p->y;
 			}
 		}
+		if (pointer_id && f == 0) {
+			touch_prev_y = in->y;
+			touch_is_scroll = 0;
+			pointer_to(in->x, in->y, ms);
+			pointer_frame();
+			break;
+		}
 		if (touch_id) {
 			event(touch_id, 0, "uuuiff", serial++, ms, touch_surface[f], f, in->x - touch_dx[f],
 			      in->y - touch_dy[f]);
@@ -1282,22 +1290,40 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		}
 		break;
 	case CDP_TOUCH_MOVE:
+		if (pointer_id && f == 0) {
+			int dy = touch_prev_y - in->y;
+			if (dy > 6 || dy < -6 || touch_is_scroll) {
+				touch_is_scroll = 1;
+				touch_prev_y = in->y;
+				pointer_enter();
+				event(pointer_id, 4, "uuf", ms, 0, dy * 2);
+				pointer_frame();
+			}
+			break;
+		}
 		if (touch_id) {
 			event(touch_id, 2, "uiff", ms, f, in->x - touch_dx[f], in->y - touch_dy[f]);
 			event(touch_id, 3, "");
 		}
 		break;
 	case CDP_TOUCH_UP:
-		if (touch_id) {
+		if (pointer_id && f == 0) {
+			if (!touch_is_scroll) {
+				pointer_to(in->x, in->y, ms);
+				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
+				pointer_frame();
+				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);   /* left button up */
+				pointer_frame();
+			}
+			touch_is_scroll = 0;
+		} else if (touch_id) {
 			event(touch_id, 1, "uui", serial++, ms, f);
 			event(touch_id, 3, "");
 		}
 		if (f)
 			break;
 		/* A finger on the address: the keyboard, once the window has
-		 * made the address what keys go to. The page says when its own
-		 * text is touched (cdp.c); the window's has no one to say it,
-		 * but is always in the same place. */
+		 * made the address what keys go to. */
 		if (touch_surface[0] == main_surface && in->y >= address_top && in->y < address_bottom &&
 		    in->x >= address_left && in->x < address_right)
 			address_touched = host_now_ns();
@@ -1583,10 +1609,21 @@ static int receive(void)
 
 static int listener = -1;
 
+#ifdef __SWITCH__
+extern void host_loading_tick(void);
+#endif
+
 static void wl_thread(void *arg)
 {
 	long params[6] = { listener, 0, 0 };
 
+#ifdef __SWITCH__
+	{
+		struct lkl_pollfd lpfd = { .fd = listener, .events = LKL_POLLIN };
+		while (lkl_sys_poll(&lpfd, 1, 16) <= 0)
+			host_loading_tick();
+	}
+#endif
 	client = lkl_syscall(__lkl__NR_accept, params);
 	if (client < 0) {
 		host_log("gx: wayland: no client (%d)\n", client);
@@ -1602,6 +1639,9 @@ static void wl_thread(void *arg)
 		/* Short waits: frames are paced and the user looked at in between. */
 		if (lkl_sys_poll(&pfd, 1, 4) > 0 && !receive())
 			break;
+#ifdef __SWITCH__
+		host_loading_tick();
+#endif
 		now = host_now_ns();
 		while (host_input(&in))
 			input(&in, (uint32_t)(now / 1000000));

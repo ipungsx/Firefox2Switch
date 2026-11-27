@@ -107,16 +107,30 @@ pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
 pref("dom.max_script_run_time", 0);
 pref("dom.max_chrome_script_run_time", 0);
-// Switch hardware stability: avoid SpiderMonkey JIT W^X faults & stay under Horizon's 96-thread limit
+// Switch hardware stability: avoid SpiderMonkey JIT W^X faults & stay well under Horizon's 96-thread limit
 pref("javascript.options.ion", false);
 pref("javascript.options.baselinejit", false);
 pref("javascript.options.wasm_ionjit", false);
 pref("javascript.options.wasm_baselinejit", false);
 pref("javascript.options.mem.high_water_mark", 64);
 pref("image.multithreaded_decoding.limit", 1);
-pref("dom.workers.maxPerDomain", 2);
-pref("network.http.max-connections", 24);
+pref("dom.workers.maxPerDomain", 1);
+pref("dom.serviceWorkers.enabled", false);
+pref("dom.push.enabled", false);
+pref("media.peerconnection.enabled", false);
+pref("browser.urlbar.maxRichResults", 0);
+pref("browser.chrome.toolbar_tips", false);
+pref("browser.safebrowsing.malware.enabled", false);
+pref("browser.safebrowsing.phishing.enabled", false);
+pref("browser.safebrowsing.downloads.enabled", false);
+pref("network.dns.disablePrefetch", true);
+pref("network.dns.disablePrefetchFromHTTPS", true);
+pref("network.predictor.enabled", false);
+pref("network.prefetch-next", false);
+pref("network.http.speculative-parallel-limit", 0);
+pref("network.http.max-connections", 16);
 pref("network.http.max-persistent-connections-per-server", 4);
+pref("toolkit.telemetry.unified", false);
 // Use Firefox for Android Mobile User-Agent so YouTube/Google serve lightweight mobile layouts
 pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) Gecko/153.0 Firefox/153.0");
 pref("ui.systemUsesDarkTheme", 1);

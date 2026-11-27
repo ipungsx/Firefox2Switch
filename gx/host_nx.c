@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #include <dirent.h>
 #include <malloc.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3417,6 +3418,7 @@ static void populate_root(void)
 static EGLDisplay screen_display;
 static EGLSurface screen_surface;
 static GLint screen_blue_first;
+static GLuint screen_tex, cursor_tex, overlay_tex, spinner_tex;
 static int screen_ready;
 
 static int screen_open(void)
@@ -3427,7 +3429,7 @@ static int screen_open(void)
 	/* b is 1 for pixels that come blue first (a Wayland client's). */
 	static const char fragment_source[] =
 		"precision mediump float; uniform sampler2D s; uniform float b; varying vec2 t;\n"
-		"void main() { vec4 c = texture2D(s, t); gl_FragColor = vec4(mix(c.rgb, c.bgr, b), 1.0); }\n";
+		"void main() { vec4 c = texture2D(s, t); gl_FragColor = vec4(mix(c.rgb, c.bgr, b), c.a); }\n";
 	static const GLfloat corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 	static const EGLint config_attribs[] = {
 		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -3438,7 +3440,7 @@ static int screen_open(void)
 	EGLContext context;
 	EGLConfig config;
 	EGLint count = 0;
-	GLuint program, texture;
+	GLuint program;
 
 	console_off();
 
@@ -3468,18 +3470,24 @@ static int screen_open(void)
 	glLinkProgram(program);
 	glUseProgram(program);
 	screen_blue_first = glGetUniformLocation(program, "b");
-	glGenTextures(1, &texture);
-	glBindTexture(GL_TEXTURE_2D, texture);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	{
+		GLuint *texs[4] = { &screen_tex, &cursor_tex, &overlay_tex, &spinner_tex };
+		for (int i = 0; i < 4; i++) {
+			glGenTextures(1, texs[i]);
+			glBindTexture(GL_TEXTURE_2D, *texs[i]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		glBindTexture(GL_TEXTURE_2D, screen_tex);
+	}
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, corners);
 	glEnableVertexAttribArray(0);
 	{
-		/* All of the window, whatever its size: 1280 x 720 on the
-		 * Switch, 1920 x 1080 on the Switch 2. */
 		EGLint w = 1280, h = 720;
 
 		eglQuerySurface(screen_display, screen_surface, EGL_WIDTH, &w);
@@ -3489,15 +3497,33 @@ static int screen_open(void)
 	return 0;
 }
 
+static void screen_draw_quad(GLuint tex, int x, int y, int w, int h, int screen_w, int screen_h, int blue_first)
+{
+	float x0 = 2.0f * (float)x / (float)screen_w - 1.0f;
+	float x1 = 2.0f * (float)(x + w) / (float)screen_w - 1.0f;
+	float y1 = 1.0f - 2.0f * (float)y / (float)screen_h;
+	float y0 = 1.0f - 2.0f * (float)(y + h) / (float)screen_h;
+	GLfloat v[8] = { x0, y0, x1, y0, x0, y1, x1, y1 };
+
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 /* Shows pixels of four bytes, red first or blue first; twice when the picture
  * is to stay (there are two buffers, and the screen shows either). */
 static void screen_show(const u8 *pixels, int width, int height, int blue_first, int passes)
 {
+	static const GLfloat full[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+
 	if (!screen_ready && screen_open())
 		return;
 	screen_ready = 1;
+	glBindTexture(GL_TEXTURE_2D, screen_tex);
 	glUniform1f(screen_blue_first, blue_first ? 1.0f : 0.0f);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, full);
 	for (int pass = 0; pass < passes; pass++) {
 		glClearColor(0, 0, 0, 1);
 		glClear(GL_COLOR_BUFFER_BIT);
@@ -3592,43 +3618,9 @@ void host_frame(const uint8_t *jpeg, size_t len)
 
 static const uint32_t *gl_cursor(int *x, int *y, int *width, int *height);
 
-static u8 *sw_last_frame, *sw_comp_frame;
-static int sw_last_w, sw_last_h, sw_frame_room;
-
-static void blend_rgba_into_bgra(u8 *dst, int dw, int dh,
-                                 const uint32_t *src, int sx, int sy, int sw, int sh)
-{
-	if (!src || sw <= 0 || sh <= 0)
-		return;
-	for (int y = 0; y < sh; y++) {
-		int dy = sy + y;
-		if (dy < 0 || dy >= dh)
-			continue;
-		for (int x = 0; x < sw; x++) {
-			int dx = sx + x;
-			if (dx < 0 || dx >= dw)
-				continue;
-			uint32_t p = src[y * sw + x];
-			uint32_t a = p >> 24;
-			if (!a)
-				continue;
-			u8 *d = dst + ((size_t)dy * dw + dx) * 4;
-			uint32_t r = p & 0xff, g = (p >> 8) & 0xff, b = (p >> 16) & 0xff;
-			if (a == 255) {
-				d[0] = (u8)b;
-				d[1] = (u8)g;
-				d[2] = (u8)r;
-				d[3] = 255;
-			} else {
-				uint32_t inv = 255 - a;
-				d[0] = (u8)((b * a + d[0] * inv) / 255);
-				d[1] = (u8)((g * a + d[1] * inv) / 255);
-				d[2] = (u8)((r * a + d[2] * inv) / 255);
-				d[3] = 255;
-			}
-		}
-	}
-}
+static int sw_last_w, sw_last_h, sw_has_frame;
+static int cursor_tex_uploaded;
+static unsigned overlay_tex_serial;
 
 static void sw_composite_and_show(void)
 {
@@ -3637,43 +3629,118 @@ static void sw_composite_and_show(void)
 	unsigned serial = 0;
 	const uint32_t *ov, *cur;
 
-	if (!sw_last_frame || !sw_comp_frame || sw_last_w <= 0 || sw_last_h <= 0)
+	if (!sw_has_frame || !screen_ready || sw_last_w <= 0 || sw_last_h <= 0)
 		return;
-	memcpy(sw_comp_frame, sw_last_frame, (size_t)sw_last_w * sw_last_h * 4);
+	glClearColor(0.11f, 0.106f, 0.133f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	/* Base browser page (already in screen_tex, zero memcpy!) */
+	screen_draw_quad(screen_tex, 0, 0, sw_last_w, sw_last_h, sw_last_w, sw_last_h, 1);
+
+	/* + Overlay panel (uploaded only when its serial changes) */
 	ov = overlay_picture(&ox, &oy, &ow, &oh, &serial);
-	if (ov)
-		blend_rgba_into_bgra(sw_comp_frame, sw_last_w, sw_last_h, ov, ox, oy, ow, oh);
+	if (ov && ow > 0 && oh > 0) {
+		if (serial != overlay_tex_serial) {
+			glBindTexture(GL_TEXTURE_2D, overlay_tex);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, ov);
+			overlay_tex_serial = serial;
+		}
+		screen_draw_quad(overlay_tex, ox, oy, ow, oh, sw_last_w, sw_last_h, 0);
+	}
+
+	/* Analog cursor sprite (uploaded once, drawn on GPU at 60fps!) */
 	cur = gl_cursor(&cx, &cy, &cw, &ch);
-	if (cur)
-		blend_rgba_into_bgra(sw_comp_frame, sw_last_w, sw_last_h, cur, cx, cy, cw, ch);
-	screen_show(sw_comp_frame, sw_last_w, sw_last_h, 1, 1);
+	if (cur && cw > 0 && ch > 0) {
+		if (!cursor_tex_uploaded) {
+			glBindTexture(GL_TEXTURE_2D, cursor_tex);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, cur);
+			cursor_tex_uploaded = 1;
+		}
+		screen_draw_quad(cursor_tex, cx, cy, cw, ch, sw_last_w, sw_last_h, 0);
+	}
+	eglSwapBuffers(screen_display, screen_surface);
 }
 
-/* The window of Firefox (wl.c): its pixels as they are, with cursor & overlay composited. */
+/* Smooth animated Firefox2Switch loading ring while Firefox boots (replaces black screen). */
+void host_loading_tick(void)
+{
+	static u64 last_tick;
+	static uint32_t ring[96 * 96];
+	static int frame;
+	u64 now = armGetSystemTick();
+
+	if (sw_has_frame || window_surface != EGL_NO_SURFACE)
+		return;
+	if (last_tick && armTicksToNs(now - last_tick) < 25000000ULL)
+		return;
+	last_tick = now;
+	if (!screen_ready && screen_open())
+		return;
+	screen_ready = 1;
+
+	/* Draw a sleek rotating Firefox orange -> purple arc ring (96x96 RGBA) */
+	float head = (float)(frame % 60) * (6.2831853f / 60.0f);
+	frame++;
+	for (int y = 0; y < 96; y++) {
+		float dy = (float)y - 47.5f;
+		for (int x = 0; x < 96; x++) {
+			float dx = (float)x - 47.5f;
+			float r2 = dx * dx + dy * dy;
+			uint32_t col = 0;
+			if (r2 >= 30.0f * 30.0f && r2 <= 42.0f * 42.0f) {
+				float ang = atan2f(dy, dx) - head;
+				while (ang < 0.0f) ang += 6.2831853f;
+				while (ang >= 6.2831853f) ang -= 6.2831853f;
+				if (ang < 4.4f) {
+					float t = ang / 4.4f;
+					uint32_t rr = (uint32_t)(255.0f * (1.0f - t) + 144.0f * t);
+					uint32_t gg = (uint32_t)(113.0f * (1.0f - t) + 89.0f * t);
+					uint32_t bb = (uint32_t)(57.0f * (1.0f - t) + 255.0f * t);
+					uint32_t aa = (uint32_t)(255.0f * (1.0f - 0.65f * t));
+					col = (aa << 24) | (bb << 16) | (gg << 8) | rr;
+				} else {
+					col = 0x40554442;
+				}
+			}
+			ring[y * 96 + x] = col;
+		}
+	}
+	glBindTexture(GL_TEXTURE_2D, spinner_tex);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 96, 96, 0, GL_RGBA, GL_UNSIGNED_BYTE, ring);
+	glClearColor(0.11f, 0.106f, 0.133f, 1.0f);   /* Firefox Acorn Dark #1C1B22 */
+	glClear(GL_COLOR_BUFFER_BIT);
+	screen_draw_quad(spinner_tex, (1280 - 96) / 2, (720 - 96) / 2, 96, 96, 1280, 720, 0);
+	eglSwapBuffers(screen_display, screen_surface);
+}
+
+/* The window of Firefox (wl.c): upload page texture once per Firefox frame, composite cursor/overlay on GPU. */
 void host_present(const uint8_t *pixels, int width, int height, int stride)
 {
-	int need = width * height * 4;
+	static u8 *packed;
+	static int room;
 
-	/* The screen is the guest's own once it draws with the GPU. */
 	if (window_surface != EGL_NO_SURFACE || width <= 0 || height <= 0)
 		return;
-	if (need > sw_frame_room) {
-		free(sw_last_frame);
-		free(sw_comp_frame);
-		sw_last_frame = malloc(need);
-		sw_comp_frame = malloc(need);
-		sw_frame_room = (sw_last_frame && sw_comp_frame) ? need : 0;
-	}
-	if (!sw_last_frame || !sw_comp_frame)
+	if (!screen_ready && screen_open())
 		return;
-	if (stride == width * 4) {
-		memcpy(sw_last_frame, pixels, need);
-	} else {
+	screen_ready = 1;
+	if (stride != width * 4) {
+		int need = width * height * 4;
+		if (need > room) {
+			free(packed);
+			room = need;
+			packed = malloc(room);
+		}
+		if (!packed)
+			return;
 		for (int y = 0; y < height; y++)
-			memcpy(sw_last_frame + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
+			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
+		pixels = packed;
 	}
+	glBindTexture(GL_TEXTURE_2D, screen_tex);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	sw_last_w = width;
 	sw_last_h = height;
+	sw_has_frame = 1;
 	sw_composite_and_show();
 }
 
@@ -4431,8 +4498,8 @@ static void update_repaint(u64 now)
 		cdp_repaint(want);
 		on = want;
 	}
-	/* Software WebRender (Firefox): redraw cached frame when cursor moves or + overlay changes. */
-	if (window_surface == EGL_NO_SURFACE && sw_last_frame) {
+	/* Software WebRender (Firefox): redraw GPU-composited cursor/overlay at 60fps. */
+	if (window_surface == EGL_NO_SURFACE && sw_has_frame) {
 		static int prev_cx = -1, prev_cy = -1, prev_shown = -1, prev_ov = -1;
 		static unsigned prev_ser = 0;
 		static u64 last_sw_draw = 0;
@@ -4442,7 +4509,7 @@ static void update_repaint(u64 now)
 		int ov = overlay_picture(&ox, &oy, &ow, &oh, &ser) != NULL;
 		if ((shown != prev_shown || (shown && (cx != prev_cx || cy != prev_cy)) ||
 		     ov != prev_ov || (ov && ser != prev_ser)) &&
-		    now - last_sw_draw > 15000000ULL) {
+		    (!last_sw_draw || armTicksToNs(now - last_sw_draw) >= 16000000ULL)) {
 			prev_cx = cx;
 			prev_cy = cy;
 			prev_shown = shown;
