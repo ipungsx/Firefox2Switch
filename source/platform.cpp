@@ -92,23 +92,17 @@ bool launchWebApplet(const std::string& url, std::string& errorOut) {
         return false;
     }
 
-    WebCommonConfig config;
-    WebCommonReply reply;
-    Result rc = webPageCreate(&config, url.c_str());
-    if (R_FAILED(rc)) {
-        errorOut = "webPageCreate failed (run via Title Override for full Web Applet).";
-        return false;
-    }
+    // Use WifiWebAuthApplet (webWifiCreate/webWifiShow) which works in both
+    // Applet Mode (Album) and Title Override without requiring a host HtmlDocument NCA
+    // (avoiding the "This feature is not available" system dialog).
+    WebWifiConfig config{};
+    WebWifiReturnValue reply{};
+    Uuid uuid{};
+    webWifiCreate(&config, nullptr, url.c_str(), uuid, 0);
 
-    webConfigSetWhitelist(&config, "^http*");
-    webConfigSetFooter(&config, true);
-    webConfigSetPointer(&config, true);
-    webConfigSetJsExtension(&config, true);
-    webConfigSetTouchEnabledOnContents(&config, true);
-
-    rc = webConfigShow(&config, &reply);
+    Result rc = webWifiShow(&config, &reply);
     if (R_FAILED(rc)) {
-        errorOut = "Web Applet exited with error (check internet connection or Title Override).";
+        errorOut = "Switch WebKit Applet failed (check Wi-Fi connection).";
         return false;
     }
     return true;
