@@ -30,6 +30,47 @@ if [ ! -e "$IMAGE" ] || [ "$0" -nt "$IMAGE" ] || [ "$FIREFOX_BIN" -nt "$IMAGE" ]
 	mkdir -p "$ROOT/usr/lib/aarch64-linux-gnu"
 
 	cp -a "$FIREFOX_DIR" "$ROOT/usr/lib/" || exit 1
+	# Enable MOZ_FORCE_DISABLE_E10S=1 in release libxul.so (single-process mode, no fork() on Switch)
+	python3 - "$ROOT/usr/lib/firefox-esr/libxul.so" <<'PY' || exit 1
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+needle = b"MOZ_FORCE_DISABLE_E10S\x00"
+str_off = data.find(needle)
+assert str_off != -1, "MOZ_FORCE_DISABLE_E10S string not found in libxul.so"
+e_phoff = struct.unpack_from("<Q", data, 32)[0]
+e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+text_off = text_va = text_sz = 0
+for idx in range(e_phnum):
+    off = e_phoff + idx * e_phentsize
+    p_type, p_flags, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", data, off)
+    if p_type == 1 and (p_flags & 1):
+        text_off, text_va, text_sz = p_offset, p_vaddr, p_filesz
+        break
+assert text_sz > 0
+target_page, target_lo = str_off & ~0xfff, str_off & 0xfff
+count = 0
+for i in range(0, text_sz - 16, 4):
+    insn = struct.unpack_from("<I", data, text_off + i)[0]
+    if (insn & 0x9f000000) == 0x90000000:
+        rd = insn & 0x1f
+        imm = (((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 0x3)
+        if imm & (1 << 20): imm -= (1 << 21)
+        pc = text_va + i
+        if ((pc & ~0xfff) + (imm << 12)) == target_page:
+            n2 = struct.unpack_from("<I", data, text_off + i + 4)[0]
+            if (n2 & 0xffc00000) == 0x91000000 and ((n2 >> 5) & 0x1f) == rd and ((n2 >> 10) & 0xfff) == target_lo:
+                # Replace preceding `ldrb w8, [x8]` (0x39400108) with `mov w8, #1` (0x52800028)
+                for back in range(1, 7):
+                    pos = text_off + i - back * 4
+                    if struct.unpack_from("<I", data, pos)[0] == 0x39400108:
+                        struct.pack_into("<I", data, pos, 0x52800028)
+                        print(f"Patched libxul.so ldrb->mov w8,#1 at vaddr {hex(pc - back * 4)}")
+                        count += 1
+                        break
+assert count >= 1, "Failed to locate MOZ_FORCE_DISABLE_E10S gate in libxul.so"
+open(path, "wb").write(data)
+PY
 	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref" "$ROOT/etc/firefox-esr"
 	cat >"$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" <<'EOF'
 // Firefox2Switch: single-process (non-e10s, non-Fission) & low-memory config for Nintendo Switch (LKL + gx)
@@ -64,6 +105,8 @@ pref("app.update.enabled", false);
 pref("extensions.pocket.enabled", false);
 pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
+pref("dom.max_script_run_time", 0);
+pref("dom.max_chrome_script_run_time", 0);
 pref("ui.systemUsesDarkTheme", 1);
 EOF
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"
