@@ -69,5 +69,12 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes and version history.
 ## Credits & License
 
 - Built upon the **LKL + `gx`** architecture adapted from [shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx) and [mnnobre/lkl-switch](https://github.com/mnnobre/lkl-switch).
-- Powered by [Mozilla Firefox ESR](https://www.mozilla.org/firefox/), [Linux Kernel Library (LKL)](https://github.com/lkl/linux), and [devkitPro / libnx](https://devkitpro.org/).
-- Licensed under the terms in [LICENSE](LICENSE) (GPL-2.0 / MIT).
+- Powered by [Mozilla Firefox ESR](https://www.mozilla.org/firefox/) (MPL-2.0), [Linux Kernel Library (LKL)](https://github.com/lkl/linux) (GPL-2.0), [Mesa](https://www.mesa3d.org/) (MIT), and [devkitPro / libnx](https://devkitpro.org/) (ISC).
+- Licensed under the **GNU General Public License v2.0** — see [LICENSE](LICENSE) for full terms. Reproducible build scripts and `gx/docker/Dockerfile` are included in this repository; upstream Debian ARM64, Firefox ESR, and LKL source packages are available from their respective upstream projects.
+
+## Legal & Disclaimer
+
+- **Firefox** is a trademark of the **Mozilla Foundation**.
+- **Nintendo Switch** is a trademark of **Nintendo Co., Ltd.**
+- **Firefox2Switch** is an independent, community-developed open-source homebrew project and is **not affiliated with, endorsed by, or sponsored by** Mozilla Foundation or Nintendo Co., Ltd.
+- This software is provided **"as is"**, without warranty of any kind. No proprietary Nintendo SDK code or console keys are included in this repository.

@@ -3206,7 +3206,8 @@ static int net_add(void)
 	id = nd ? lkl_netdev_add(nd, &args) : -1;
 	host_log("gx: network device %d, resolver %s", id, inet_ntoa((struct in_addr){ dns }));
 	host_log(" and %s\n", dns2 ? inet_ntoa((struct in_addr){ dns2 }) : "no other");
-	log_server_start();
+	if (profiling)
+		log_server_start();
 	return id;
 }
 
