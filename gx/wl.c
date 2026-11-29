@@ -89,8 +89,10 @@ struct object {
 	 * xdg_toplevel: the wl_surface. */
 	uint32_t pool, surface, pending, xdg, toplevel;
 	int32_t offset, width, height, stride;
+	int32_t vp_w, vp_h;    /* wp_viewport.set_destination logical size (0: unset) */
 	uint8_t attached, configured;
 	uint8_t full_screen;   /* wl_surface of a window: asked for and not undone */
+	uint8_t input_slot;    /* 1-based index into surf_inputs[], 0 = default full */
 };
 
 struct pool {
@@ -105,9 +107,9 @@ static uint32_t serial = 1;
 static uint32_t main_surface, output_id;
 static uint32_t touch_ids[MAX_SEATS], pointer_ids[MAX_SEATS], keyboard_ids[MAX_SEATS];
 static uint8_t pointer_entered[MAX_SEATS], keyboard_entered[MAX_SEATS];
-static uint32_t touch_id, pointer_id, pointer_inside, pointer_surface;
+static uint32_t touch_id, pointer_id, pointer_inside, pointer_surface, pointer_buttons;
 static int pointer_dx, pointer_dy;
-static uint32_t keyboard_id, keyboard_inside;
+static uint32_t keyboard_id, keyboard_inside, keyboard_surface;
 
 static void seat_add(uint32_t *arr, uint8_t *entered, uint32_t id)
 {
@@ -172,8 +174,35 @@ static uint64_t count_since, present_ns;
  * positioner), and draws it like the window; we keep its picture, put it over
  * the window's, and give it the touches that land on it.
  */
-#define MAX_POPUPS 8
-#define MAX_POSITIONERS 8
+#define MAX_POPUPS 32
+#define MAX_POSITIONERS 32
+#define MAX_REGIONS 64
+#define MAX_INPUT_SLOTS 64
+#define MAX_REGION_RECTS 16
+
+enum { INPUT_FULL = 0, INPUT_EMPTY = 1, INPUT_RECTS = 2 };
+
+struct wl_rect {
+	int32_t x, y, w, h;
+};
+
+struct region_data {
+	uint32_t id;   /* 0 when the slot is free */
+	uint8_t count;
+	struct wl_rect rects[MAX_REGION_RECTS];
+};
+
+struct input_region {
+	uint8_t mode;
+	uint8_t count;
+	struct wl_rect rects[MAX_REGION_RECTS];
+};
+
+struct surf_input {
+	uint8_t used;
+	uint8_t has_pending;
+	struct input_region active, pending;
+};
 
 struct positioner {
 	uint32_t id;
@@ -184,15 +213,24 @@ struct positioner {
 };
 
 struct popup {
-	uint32_t id, surface, xdg;           /* id is 0 when the slot is free */
+	uint32_t id, surface, xdg, parent;   /* id is 0 when the slot is free */
 	int32_t x, y;                        /* where its picture goes on the screen */
 	int32_t from_x, from_y;              /* a subsurface: where its parent's is */
+	int32_t rel_x, rel_y;                /* a subsurface: offset set by set_position */
 	int32_t width, height;               /* of the picture, once there is one */
+	int32_t geo_x, geo_y, geo_w, geo_h;  /* xdg_surface.set_window_geometry */
+	int32_t pos_w, pos_h;                /* xdg_positioner.set_size */
+	uint8_t toplevel;                    /* 1 if secondary xdg_toplevel */
+	uint8_t grabbed;                     /* 1 if xdg_popup.grab was requested */
+	uint8_t unmapped;                    /* 1 if wl_surface.attach(NULL) committed */
 	uint8_t *pixels;
 };
 
+static struct region_data regions[MAX_REGIONS];
+static struct surf_input surf_inputs[MAX_INPUT_SLOTS];
 static struct positioner positioners[MAX_POSITIONERS];
-static struct popup popups[MAX_POPUPS];   /* the later ones are on top */
+static struct popup popups[MAX_POPUPS];   /* packed 0..popup_count-1, later ones are on top */
+static int popup_count;
 static uint32_t main_buffer;              /* the window's picture: kept until the next */
 static uint8_t *canvas;                   /* the screen when there are popups */
 static uint32_t touch_surface[WL_FINGERS];   /* what each finger went down on */
@@ -314,13 +352,324 @@ static uint8_t *buffer_pixels(uint32_t id)
 	return memory + buffer->offset;
 }
 
+static struct region_data *region_of(uint32_t id)
+{
+	if (!id)
+		return NULL;
+	for (int i = 0; i < MAX_REGIONS; i++)
+		if (regions[i].id == id)
+			return &regions[i];
+	return NULL;
+}
+
+static struct region_data *region_alloc(uint32_t id)
+{
+	struct region_data *r = region_of(id);
+
+	if (r) {
+		memset(r, 0, sizeof(*r));
+		r->id = id;
+		return r;
+	}
+	for (int i = 0; i < MAX_REGIONS; i++) {
+		if (!regions[i].id) {
+			memset(&regions[i], 0, sizeof(regions[i]));
+			regions[i].id = id;
+			return &regions[i];
+		}
+	}
+	return NULL;
+}
+
+static void region_free(uint32_t id)
+{
+	struct region_data *r = region_of(id);
+
+	if (r)
+		memset(r, 0, sizeof(*r));
+}
+
+static void region_add(struct region_data *r, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+	if (!r || w <= 0 || h <= 0)
+		return;
+	if (r->count < MAX_REGION_RECTS) {
+		r->rects[r->count++] = (struct wl_rect){ x, y, w, h };
+	} else {
+		/* Merge overflow rects into the last slot's bounding box so complex
+		 * rounded-corner regions never lose clickable coverage. */
+		struct wl_rect *last = &r->rects[MAX_REGION_RECTS - 1];
+		int64_t x0 = last->x < x ? last->x : x;
+		int64_t y0 = last->y < y ? last->y : y;
+		int64_t x1 = (int64_t)last->x + last->w;
+		int64_t y1 = (int64_t)last->y + last->h;
+		int64_t nx1 = (int64_t)x + w;
+		int64_t ny1 = (int64_t)y + h;
+
+		if (nx1 > x1)
+			x1 = nx1;
+		if (ny1 > y1)
+			y1 = ny1;
+		last->x = (int32_t)x0;
+		last->y = (int32_t)y0;
+		last->w = (int32_t)(x1 - x0);
+		last->h = (int32_t)(y1 - y0);
+	}
+}
+
+static void region_subtract(struct region_data *r, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+	if (!r || w <= 0 || h <= 0)
+		return;
+	for (int i = 0; i < r->count;) {
+		struct wl_rect *q = &r->rects[i];
+		int64_t qx1 = (int64_t)q->x + q->w;
+		int64_t qy1 = (int64_t)q->y + q->h;
+
+		if ((int64_t)x <= q->x && (int64_t)y <= q->y &&
+		    (int64_t)x + w >= qx1 && (int64_t)y + h >= qy1) {
+			if (i + 1 < r->count)
+				memmove(&r->rects[i], &r->rects[i + 1],
+					(size_t)(r->count - i - 1) * sizeof(r->rects[0]));
+			r->count--;
+		} else {
+			i++;
+		}
+	}
+}
+
+static struct surf_input *surf_input_get(uint32_t surface, int alloc)
+{
+	struct object *o;
+
+	if (!surface || surface >= MAX_OBJECTS)
+		return NULL;
+	o = &objects[surface];
+	if (o->input_slot && o->input_slot <= MAX_INPUT_SLOTS)
+		return &surf_inputs[o->input_slot - 1];
+	if (!alloc)
+		return NULL;
+	for (int i = 0; i < MAX_INPUT_SLOTS; i++) {
+		if (!surf_inputs[i].used) {
+			memset(&surf_inputs[i], 0, sizeof(surf_inputs[i]));
+			surf_inputs[i].used = 1;
+			surf_inputs[i].active.mode = INPUT_FULL;
+			o->input_slot = (uint8_t)(i + 1);
+			return &surf_inputs[i];
+		}
+	}
+	return NULL;
+}
+
+static void surf_input_free(uint32_t surface)
+{
+	if (!surface || surface >= MAX_OBJECTS)
+		return;
+	if (objects[surface].input_slot && objects[surface].input_slot <= MAX_INPUT_SLOTS) {
+		memset(&surf_inputs[objects[surface].input_slot - 1], 0, sizeof(surf_inputs[0]));
+		objects[surface].input_slot = 0;
+	}
+}
+
+static int surface_input_mode(uint32_t surface)
+{
+	const struct surf_input *si = surf_input_get(surface, 0);
+
+	return si ? si->active.mode : INPUT_FULL;
+}
+
+static int surface_input_contains(uint32_t surface, int32_t lx, int32_t ly)
+{
+	const struct surf_input *si = surf_input_get(surface, 0);
+
+	if (!si || si->active.mode == INPUT_FULL)
+		return 1;
+	if (si->active.mode == INPUT_EMPTY)
+		return 0;
+	for (int i = 0; i < si->active.count; i++) {
+		const struct wl_rect *r = &si->active.rects[i];
+
+		if (lx >= r->x && lx < r->x + r->w && ly >= r->y && ly < r->y + r->h)
+			return 1;
+	}
+	return 0;
+}
+
 static struct popup *popup_of(uint32_t surface)
 {
-	for (int i = 0; i < MAX_POPUPS; i++)
+	for (int i = 0; i < popup_count; i++)
 		if (popups[i].id && popups[i].surface == surface)
 			return &popups[i];
 	return NULL;
 }
+
+static int popup_is_descendant_subsurface(const struct popup *p, uint32_t ancestor)
+{
+	uint32_t cur;
+
+	if (!p || !p->id || p->xdg || !ancestor)
+		return 0;
+	cur = p->parent;
+	for (int depth = 0; depth < MAX_POPUPS && cur; depth++) {
+		const struct popup *par;
+
+		if (cur == ancestor)
+			return 1;
+		par = popup_of(cur);
+		if (!par || par->xdg)
+			return 0;
+		cur = par->parent;
+	}
+	return 0;
+}
+
+static int popup_visible(const struct popup *p)
+{
+	uint32_t cur;
+
+	if (!p || !p->id || p->unmapped)
+		return 0;
+	if (p->toplevel)
+		return 1;
+	cur = p->parent;
+	for (int depth = 0; depth < MAX_POPUPS && cur; depth++) {
+		const struct popup *par;
+
+		if (cur == main_surface)
+			return main_surface != 0;
+		par = popup_of(cur);
+		if (!par || par->unmapped)
+			return 0;
+		if (par->toplevel)
+			return 1;
+		cur = par->parent;
+	}
+	return 0;
+}
+
+static int popup_has_own_content(const struct popup *p)
+{
+	return p && p->id && !p->unmapped && p->width > 1 && p->height > 1;
+}
+
+static int popup_has_content(const struct popup *p)
+{
+	if (!popup_visible(p))
+		return 0;
+	if (popup_has_own_content(p))
+		return 1;
+	for (int i = 0; i < popup_count; i++)
+		if (popup_is_descendant_subsurface(&popups[i], p->surface) &&
+		    popup_has_own_content(&popups[i]))
+			return 1;
+	return 0;
+}
+
+static struct popup *popup_insert(int idx)
+{
+	if (popup_count >= MAX_POPUPS)
+		return NULL;
+	if (idx < 0)
+		idx = 0;
+	if (idx > popup_count)
+		idx = popup_count;
+	if (idx < popup_count)
+		memmove(&popups[idx + 1], &popups[idx], (size_t)(popup_count - idx) * sizeof(popups[0]));
+	memset(&popups[idx], 0, sizeof(popups[0]));
+	popup_count++;
+	return &popups[idx];
+}
+
+static void popup_move(int from, int to)
+{
+	struct popup tmp;
+
+	if (from == to || from < 0 || from >= popup_count || to < 0 || to >= popup_count)
+		return;
+	tmp = popups[from];
+	if (from < to)
+		memmove(&popups[from], &popups[from + 1], (size_t)(to - from) * sizeof(tmp));
+	else
+		memmove(&popups[to + 1], &popups[to], (size_t)(from - to) * sizeof(tmp));
+	popups[to] = tmp;
+}
+
+/* Place a new wl_subsurface right above its parent (and its parent's earlier
+ * sibling subsurfaces), never above unrelated xdg_popups or secondary windows. */
+static struct popup *popup_insert_subsurface(uint32_t parent_surface)
+{
+	int ins = popup_count;
+
+	if (parent_surface && parent_surface == main_surface) {
+		ins = 0;
+		while (ins < popup_count && !popups[ins].xdg &&
+		       popup_is_descendant_subsurface(&popups[ins], main_surface))
+			ins++;
+	} else if (parent_surface) {
+		struct popup *par = popup_of(parent_surface);
+
+		if (par) {
+			ins = (int)(par - popups) + 1;
+			while (ins < popup_count && !popups[ins].xdg &&
+			       popup_is_descendant_subsurface(&popups[ins], parent_surface))
+				ins++;
+		}
+	}
+	return popup_insert(ins);
+}
+
+static void popup_shift_children(uint32_t parent_surface, int32_t dx, int32_t dy, int depth)
+{
+	if ((!dx && !dy) || depth >= MAX_POPUPS)
+		return;
+	for (int i = 0; i < popup_count; i++) {
+		if (popups[i].id && !popups[i].xdg && popups[i].parent == parent_surface) {
+			popups[i].from_x += dx;
+			popups[i].from_y += dy;
+			popups[i].x = popups[i].from_x + popups[i].rel_x;
+			popups[i].y = popups[i].from_y + popups[i].rel_y;
+			popup_shift_children(popups[i].surface, dx, dy, depth + 1);
+		}
+	}
+}
+
+/* Re-sync any child wl_subsurfaces that were created before their parent
+ * xdg_popup / secondary xdg_toplevel was mapped (or kept across remap). */
+static void popup_reattach_children(uint32_t parent_surface, int32_t px, int32_t py)
+{
+	for (int i = 0; i < popup_count; i++) {
+		if (popups[i].id && !popups[i].xdg && popups[i].parent == parent_surface) {
+			int32_t dx = px - popups[i].from_x;
+			int32_t dy = py - popups[i].from_y;
+
+			popups[i].from_x = px;
+			popups[i].from_y = py;
+			popups[i].x = px + popups[i].rel_x;
+			popups[i].y = py + popups[i].rel_y;
+			popup_shift_children(popups[i].surface, dx, dy, 1);
+		}
+	}
+	/* Keep any pre-existing descendant subsurfaces stacked directly above parent_surface. */
+	for (int pass = 0; pass < popup_count; pass++) {
+		struct popup *par = popup_of(parent_surface);
+		int pi, moved = 0;
+
+		if (!par)
+			break;
+		pi = (int)(par - popups);
+		for (int i = 0; i < pi; i++) {
+			if (popup_is_descendant_subsurface(&popups[i], parent_surface)) {
+				popup_move(i, pi);
+				moved = 1;
+				break;
+			}
+		}
+		if (!moved)
+			break;
+	}
+}
+
+static void keyboard_focus(void);
 
 /* Puts the screen together and shows it: the window, and the popups over it
  * in the order they came. Their pixels come with their colours already
@@ -334,8 +683,8 @@ static void compose(void)
 
 	if (!window)
 		return;
-	for (int i = 0; i < MAX_POPUPS; i++)
-		covered |= popups[i].id && popups[i].pixels;
+	for (int i = 0; i < popup_count; i++)
+		covered |= popups[i].id && popups[i].pixels && popup_visible(&popups[i]);
 	if (covered && !canvas)
 		canvas = malloc(WL_SCREEN_WIDTH * WL_SCREEN_HEIGHT * 4);
 	if (!covered || !canvas || buffer->width != WL_SCREEN_WIDTH || buffer->height != WL_SCREEN_HEIGHT) {
@@ -344,10 +693,10 @@ static void compose(void)
 		for (int y = 0; y < WL_SCREEN_HEIGHT; y++)
 			memcpy(canvas + (size_t)y * WL_SCREEN_WIDTH * 4, window + (size_t)y * buffer->stride,
 			       WL_SCREEN_WIDTH * 4);
-		for (int i = 0; i < MAX_POPUPS; i++) {
+		for (int i = 0; i < popup_count; i++) {
 			const struct popup *p = &popups[i];
 
-			if (!p->id || !p->pixels)
+			if (!p->id || !p->pixels || !popup_visible(p))
 				continue;
 			for (int y = 0; y < p->height; y++) {
 				const uint8_t *src = p->pixels + (size_t)y * p->width * 4;
@@ -411,7 +760,6 @@ static void show(struct object *surface, uint32_t surface_id)
 	}
 	if (p) {
 		const uint8_t *pixels = buffer_pixels(surface->pending);
-		struct object *xdg = &objects[p->xdg < MAX_OBJECTS ? p->xdg : 0];
 
 		if (pixels && buffer->width <= 4096 && buffer->height <= 4096) {
 			if (!p->pixels || p->width != buffer->width || p->height != buffer->height) {
@@ -423,7 +771,7 @@ static void show(struct object *surface, uint32_t surface_id)
 			for (int y = 0; p->pixels && y < p->height; y++)
 				memcpy(p->pixels + (size_t)y * p->width * 4,
 				       pixels + (size_t)y * buffer->stride, p->width * 4);
-			(void)xdg;
+			keyboard_focus();
 			compose();
 		}
 	}
@@ -443,8 +791,8 @@ int wl_surface_place(uint32_t surface, int *x, int *y)
 	*x = *y = 0;
 	if (surface == main_surface)
 		return 1;
-	for (int i = 0; i < MAX_POPUPS; i++) {
-		if (!popups[i].id)
+	for (int i = 0; i < popup_count; i++) {
+		if (!popups[i].id || !popup_visible(&popups[i]))
 			continue;
 		if (popups[i].surface == surface) {
 			*x = popups[i].x;
@@ -471,16 +819,52 @@ static void pointer_frame(void);
 
 static void popup_gone(struct popup *p)
 {
-	if (pointer_id && pointer_inside && pointer_surface == p->surface) {
+	uint32_t gone_surface;
+	int idx;
+
+	if (!p || !p->id)
+		return;
+	gone_surface = p->surface;
+	if (pointer_id && pointer_inside && pointer_surface == gone_surface) {
 		event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
 		pointer_frame();
 		pointer_inside = 0;
 		pointer_surface = 0;
 		pointer_dx = pointer_dy = 0;
 	}
+	if (keyboard_id && keyboard_inside && keyboard_surface == gone_surface) {
+		event(keyboard_id, 2, "uu", serial++, keyboard_surface);   /* leave */
+		keyboard_inside = 0;
+		keyboard_surface = 0;
+	}
 	free(p->pixels);
-	memset(p, 0, sizeof(*p));
+	idx = (int)(p - popups);
+	if (idx >= 0 && idx < popup_count) {
+		if (idx + 1 < popup_count)
+			memmove(&popups[idx], &popups[idx + 1],
+				(size_t)(popup_count - idx - 1) * sizeof(popups[0]));
+		popup_count--;
+		memset(&popups[popup_count], 0, sizeof(popups[0]));
+	} else {
+		memset(p, 0, sizeof(*p));
+	}
+	keyboard_focus();
 	compose();
+}
+
+static void popup_destroy_children(uint32_t parent_surface)
+{
+	for (int i = 0; i < popup_count;) {
+		if (popups[i].id && !popups[i].xdg && popups[i].parent == parent_surface) {
+			uint32_t child = popups[i].surface;
+
+			popup_gone(&popups[i]);
+			popup_destroy_children(child);
+			i = 0;
+		} else {
+			i++;
+		}
+	}
 }
 
 /* Where a popup goes: the point of its anchor the positioner names, then the
@@ -505,8 +889,6 @@ static void place_popup(const struct positioner *q, int32_t x, int32_t y, int32_
 	*py = y < 0 ? 0 : y;
 }
 
-static void keyboard_focus(void);
-
 /* The window is the screen, whatever it asks to be: maximized (1), which is
  * what makes a browser drop the margin it draws its shadow in, and active
  * (4); full-screen (2) when it asks for that, which is a page that wants the
@@ -525,11 +907,33 @@ static void configure_window(struct object *surface)
 static void commit(uint32_t id)
 {
 	struct object *surface = &objects[id];
+	struct surf_input *si = surf_input_get(id, 0);
 
+	if (si && si->has_pending) {
+		si->active = si->pending;
+		si->has_pending = 0;
+	}
 	if (surface->toplevel && !surface->configured) {
 		surface->configured = 1;
-		if (!main_surface)
+		if (!main_surface) {
 			main_surface = id;
+		} else if (id != main_surface && !popup_of(id)) {
+			struct popup *p = popup_insert(popup_count);
+
+			if (p) {
+				struct object *xo = surface->xdg < MAX_OBJECTS ? &objects[surface->xdg] : &objects[0];
+
+				p->id = surface->toplevel;
+				p->surface = id;
+				p->xdg = surface->xdg;
+				p->toplevel = 1;
+				p->x = -xo->offset;
+				p->y = -xo->stride;
+				p->geo_x = xo->offset;
+				p->geo_y = xo->stride;
+				popup_reattach_children(id, p->x, p->y);
+			}
+		}
 		configure_window(surface);
 		if (output_id)
 			event(id, 0, "u", output_id);    /* wl_surface.enter */
@@ -540,11 +944,24 @@ static void commit(uint32_t id)
 
 		surface->attached = 0;
 		if (surface->pending) {
+			if (p)
+				p->unmapped = 0;
 			show(surface, id);
-		} else if (p && p->pixels) {
-			free(p->pixels);
-			p->pixels = NULL;
+		} else if (p) {
+			p->unmapped = 1;
+			if (p->pixels) {
+				free(p->pixels);
+				p->pixels = NULL;
+			}
 			p->width = p->height = 0;
+			if (pointer_id && pointer_inside && pointer_surface == id) {
+				event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
+				pointer_frame();
+				pointer_inside = 0;
+				pointer_surface = 0;
+				pointer_dx = pointer_dy = 0;
+			}
+			keyboard_focus();
 			compose();
 		}
 		surface->pending = 0;
@@ -565,19 +982,32 @@ static void flush_with_fd(int fd)
 	out_len = 0;
 }
 
-/* The window has the keyboard as soon as there are both: Chromium only takes
- * keys for a window that has it. */
+/* The active top-level window has the keyboard as soon as there are both:
+ * a visible secondary xdg_toplevel takes focus while open, returning to
+ * main_surface when it closes. */
 static void keyboard_focus(void)
 {
 	static const uint32_t none[1];
+	uint32_t target = main_surface;
 
-	if (!keyboard_id || !main_surface || keyboard_inside)
+	if (!keyboard_id || !main_surface)
 		return;
+	for (int i = popup_count - 1; i >= 0; i--) {
+		if (popups[i].id && popups[i].toplevel && popup_has_content(&popups[i])) {
+			target = popups[i].surface;
+			break;
+		}
+	}
+	if (keyboard_inside && keyboard_surface == target)
+		return;
+	if (keyboard_inside && keyboard_surface)
+		event(keyboard_id, 2, "uu", serial++, keyboard_surface);   /* leave */
 	keyboard_inside = 1;
+	keyboard_surface = target;
 	/* enter, then "modifiers" as a real keyboard would send, unless there
 	 * is no key map: Chromium then has no keyboard state to put them in,
 	 * and crashes on it. */
-	event(keyboard_id, 1, "uua", serial++, main_surface, none, 0);
+	event(keyboard_id, 1, "uua", serial++, target, none, 0);
 	if (has_keymap)
 		event(keyboard_id, 4, "uuuuu", serial++, 0, 0, 0, 0);
 }
@@ -678,25 +1108,31 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		break;
 	case T_COMPOSITOR:
 		create(w[0], opcode == 0 ? T_SURFACE : T_REGION, o->version);
+		if (opcode == 1)
+			region_alloc(w[0]);
 		break;
 	case T_SUBCOMPOSITOR:
 		if (opcode == 1) {            /* get_subsurface(new id, surface, parent) */
 			/* A surface that goes with another, at a place the client
 			 * gives outright: what a browser draws the list under its
 			 * address in. It is laid over the window like a popup. */
-			struct popup *p = NULL;
+			struct popup *p;
 
 			create(w[0], T_SUBSURFACE, 1)->surface = w[1];
-			for (int i = 0; i < MAX_POPUPS && !p; i++)
-				if (!popups[i].id)
-					p = &popups[i];
+			p = popup_of(w[1]);
+			if (!p)
+				p = popup_insert_subsurface(w[2]);
 			if (p) {
 				struct popup *above = popup_of(w[2]);
 
 				p->id = w[0];
 				p->surface = w[1];
+				p->xdg = 0;
+				p->toplevel = 0;
+				p->parent = w[2];
 				p->from_x = above ? above->x : 0;
 				p->from_y = above ? above->y : 0;
+				p->rel_x = p->rel_y = 0;
 				p->x = p->from_x;
 				p->y = p->from_y;
 			}
@@ -748,8 +1184,10 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		if (opcode == 0) {            /* destroy */
 			if (id == main_surface)
 				main_surface = 0;
+			popup_destroy_children(id);
 			if (popup_of(id))
 				popup_gone(popup_of(id));
+			surf_input_free(id);
 			delete_id(id);
 		} else if (opcode == 1) {     /* attach */
 			o->pending = w[0];
@@ -759,6 +1197,28 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 				callbacks[callback_count++] = w[0];
 			else
 				event(1, 1, "u", w[0]);
+		} else if (opcode == 5) {     /* set_input_region */
+			struct surf_input *si = surf_input_get(id, 1);
+
+			if (si) {
+				if (!w[0]) {
+					si->pending.mode = INPUT_FULL;
+					si->pending.count = 0;
+				} else {
+					struct region_data *r = region_of(w[0]);
+
+					if (r && r->count > 0) {
+						si->pending.mode = INPUT_RECTS;
+						si->pending.count = r->count;
+						memcpy(si->pending.rects, r->rects,
+						       (size_t)r->count * sizeof(r->rects[0]));
+					} else {
+						si->pending.mode = INPUT_EMPTY;
+						si->pending.count = 0;
+					}
+				}
+				si->has_pending = 1;
+			}
 		} else if (opcode == 6) {
 			commit(id);
 		}
@@ -783,6 +1243,7 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			if (!keyboard_id) {
 				keyboard_id = w[0];
 				keyboard_inside = 0;
+				keyboard_surface = 0;
 			}
 			has_keymap = map >= 0 && !lkl_sys_fstat(map, &st) && st.st_size > 0;
 			if (!has_keymap) {
@@ -824,11 +1285,32 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		break;
 	case T_XDG_SURFACE:
 		if (opcode == 0) {
+			struct popup *p = popup_of(o->surface);
+
+			if (o->surface < MAX_OBJECTS && objects[o->surface].xdg == id)
+				objects[o->surface].xdg = 0;
+			if (p && p->xdg == id)
+				popup_gone(p);
 			delete_id(id);
 		} else if (opcode == 1) {     /* get_toplevel */
 			create(w[0], T_TOPLEVEL, o->version)->surface = o->surface;
 			if (o->surface < MAX_OBJECTS)
 				objects[o->surface].toplevel = w[0];
+			if (main_surface && o->surface != main_surface && !popup_of(o->surface)) {
+				struct popup *p = popup_insert(popup_count);
+
+				if (p) {
+					p->id = w[0];
+					p->surface = o->surface;
+					p->xdg = id;
+					p->toplevel = 1;
+					p->x = -o->offset;
+					p->y = -o->stride;
+					p->geo_x = o->offset;
+					p->geo_y = o->stride;
+					popup_reattach_children(o->surface, p->x, p->y);
+				}
+			}
 		} else if (opcode == 2) {     /* get_popup(new id, parent, positioner) */
 			struct object *parent = &objects[w[1] < MAX_OBJECTS ? w[1] : 0];
 			struct popup *above = popup_of(parent->surface), *p = NULL;
@@ -843,30 +1325,48 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			for (int i = 0; i < MAX_POSITIONERS; i++)
 				if (positioners[i].id == w[2])
 					q = &positioners[i];
-			for (int i = 0; i < MAX_POPUPS && !p; i++)
-				if (!popups[i].id)
-					p = &popups[i];
+			if (q) {
+				p = popup_of(o->surface);
+				if (p)
+					popup_gone(p);
+				p = popup_insert(popup_count);
+			}
 			if (q && p) {
 				place_popup(q, x0, y0, &x, &y);
 				p->id = w[0];
 				p->surface = o->surface;
 				p->xdg = id;
+				p->parent = parent->surface;
 				/* Its picture has a frame of its own around what
 				 * the positioner speaks of. */
 				p->x = x - o->offset;
 				p->y = y - o->stride;
+				p->geo_x = o->offset;
+				p->geo_y = o->stride;
+				p->pos_w = q->width;
+				p->pos_h = q->height;
+				popup_reattach_children(o->surface, p->x, p->y);
 			}
 			event(w[0], 0, "iiii", x - x0, y - y0, q ? q->width : 1, q ? q->height : 1);
 			event(id, 0, "u", serial++);
 		} else if (opcode == 3) {     /* set_window_geometry: the frame in the picture */
 			struct popup *p = popup_of(o->surface);
+			int32_t dx = o->offset - (int32_t)w[0];
+			int32_t dy = o->stride - (int32_t)w[1];
 
+			o->offset = (int32_t)w[0];
+			o->stride = (int32_t)w[1];
 			if (p) {
-				p->x += o->offset - (int32_t)w[0];
-				p->y += o->stride - (int32_t)w[1];
+				p->x += dx;
+				p->y += dy;
+				p->geo_x = (int32_t)w[0];
+				p->geo_y = (int32_t)w[1];
+				if (words >= 4) {
+					p->geo_w = (int32_t)w[2];
+					p->geo_h = (int32_t)w[3];
+				}
+				popup_shift_children(p->surface, dx, dy, 0);
 			}
-			o->offset = w[0];
-			o->stride = w[1];
 		}
 		break;
 	case T_TOUCH:
@@ -882,11 +1382,13 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 				pointer_id = seat_first(pointer_ids);
 				pointer_inside = 0;
 				pointer_surface = 0;
+				pointer_buttons = 0;
 				pointer_dx = pointer_dy = 0;
 			}
 			if (id == keyboard_id) {
 				keyboard_id = seat_first(keyboard_ids);
 				keyboard_inside = 0;
+				keyboard_surface = 0;
 			}
 			delete_id(id);
 		}
@@ -921,13 +1423,28 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		break;
 	case T_POPUP:
 		if (opcode == 0) {
-			if (popup_of(o->surface) && popup_of(o->surface)->id == id)
-				popup_gone(popup_of(o->surface));
+			struct popup *p = popup_of(o->surface);
+
+			if (p && p->id == id)
+				popup_gone(p);
 			delete_id(id);
+		} else if (opcode == 1) {     /* grab(seat, serial) */
+			struct popup *p = popup_of(o->surface);
+
+			if (p && p->id == id)
+				p->grabbed = 1;
 		}
 		break;
 	case T_TOPLEVEL:
 		if (opcode == 0) {
+			struct popup *p = popup_of(o->surface);
+
+			if (o->surface < MAX_OBJECTS && objects[o->surface].toplevel == id) {
+				objects[o->surface].toplevel = 0;
+				objects[o->surface].configured = 0;
+			}
+			if (p && p->id == id)
+				popup_gone(p);
 			delete_id(id);
 		} else if (opcode >= 9 && opcode <= 12 && o->surface < MAX_OBJECTS &&
 			   objects[o->surface].configured) {
@@ -948,22 +1465,49 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		}
 		break;
 	case T_SUBSURFACE:
-		if (opcode == 0 || opcode == 1) {
+		if (opcode <= 3) {
 			struct popup *p = popup_of(o->surface);
 
 			if (p && p->id == id && opcode == 0) {
 				popup_gone(p);
-			} else if (p && p->id == id) {   /* set_position, in its parent */
-				p->x = p->from_x + (int32_t)w[0];
-				p->y = p->from_y + (int32_t)w[1];
+			} else if (p && p->id == id && opcode == 1) {   /* set_position, in its parent */
+				int32_t old_x = p->x, old_y = p->y;
+
+				p->rel_x = (int32_t)w[0];
+				p->rel_y = (int32_t)w[1];
+				p->x = p->from_x + p->rel_x;
+				p->y = p->from_y + p->rel_y;
+				popup_shift_children(p->surface, p->x - old_x, p->y - old_y, 0);
+			} else if (p && p->id == id && (opcode == 2 || opcode == 3)) {   /* place_above / place_below */
+				int pi = (int)(p - popups);
+				struct popup *sib = popup_of(w[0]);
+
+				if (w[0] == main_surface && opcode == 2 && p->parent == main_surface) {
+					popup_move(pi, 0);
+					compose();
+				} else if (sib && sib != p && !sib->xdg && sib->parent == p->parent) {
+					int si = (int)(sib - popups);
+					int target = opcode == 2 ? (pi < si ? si : si + 1) : (pi < si ? si - 1 : si);
+
+					popup_move(pi, target);
+					compose();
+				}
 			}
 		}
 		if (opcode == 0)
 			delete_id(id);
 		break;
 	case T_REGION:
-		if (opcode == 0)
+		if (opcode == 0) {
+			region_free(id);
 			delete_id(id);
+		} else if (opcode == 1 && words >= 4) {     /* add(x, y, width, height) */
+			region_add(region_of(id), (int32_t)w[0], (int32_t)w[1],
+				   (int32_t)w[2], (int32_t)w[3]);
+		} else if (opcode == 2 && words >= 4) {     /* subtract(x, y, width, height) */
+			region_subtract(region_of(id), (int32_t)w[0], (int32_t)w[1],
+					(int32_t)w[2], (int32_t)w[3]);
+		}
 		break;
 	case T_OUTPUT:
 		if (opcode == 0)
@@ -1031,8 +1575,16 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			create(w[0], T_VIEWPORT, 1)->surface = w[1];
 		break;
 	case T_VIEWPORT:
-		if (opcode == 0)              /* destroy; set_source, set_destination: see globals */
+		if (opcode == 0) {            /* destroy */
+			if (o->surface < MAX_OBJECTS)
+				objects[o->surface].vp_w = objects[o->surface].vp_h = 0;
 			delete_id(id);
+		} else if (opcode == 2 && words >= 2 && o->surface < MAX_OBJECTS) {   /* set_destination */
+			int32_t vw = (int32_t)w[0], vh = (int32_t)w[1];
+
+			objects[o->surface].vp_w = vw > 0 ? vw : 0;
+			objects[o->surface].vp_h = vh > 0 ? vh : 0;
+		}
 		break;
 	case T_FRACTION_MANAGER:
 		if (opcode == 0) {
@@ -1112,11 +1664,144 @@ static void press_key(uint32_t key, int shift, uint32_t ms)
 	}
 }
 
-/* Ensure the pointer is entered on whichever interactive surface (topmost
- * xdg_popup or main_surface) lies under (pointer_x, pointer_y), using
- * surface-local coords. Skip wl_subsurface entries (p->xdg == 0) such as
- * Firefox's fullscreen MozContainerWayland rendering subsurface, which sets
- * an empty input region so GTK3's main_surface receives all pointer events. */
+static int popup_bounds_contains(const struct popup *p, int x, int y)
+{
+	const struct object *o = p->surface < MAX_OBJECTS ? &objects[p->surface] : &objects[0];
+	int32_t lw = o->vp_w > 0 ? o->vp_w : p->width;
+	int32_t lh = o->vp_h > 0 ? o->vp_h : p->height;
+
+	if (p->geo_w > 0 && p->geo_h > 0 &&
+	    x >= p->x + p->geo_x && x < p->x + p->geo_x + p->geo_w &&
+	    y >= p->y + p->geo_y && y < p->y + p->geo_y + p->geo_h)
+		return 1;
+	if (p->pos_w > 0 && p->pos_h > 0) {
+		int32_t gx = p->geo_w > 0 ? p->geo_x : (p->xdg < MAX_OBJECTS ? objects[p->xdg].offset : 0);
+		int32_t gy = p->geo_h > 0 ? p->geo_y : (p->xdg < MAX_OBJECTS ? objects[p->xdg].stride : 0);
+
+		if (x >= p->x + gx && x < p->x + gx + p->pos_w &&
+		    y >= p->y + gy && y < p->y + gy + p->pos_h)
+			return 1;
+	}
+	if (lw > 1 && lh > 1 && x >= p->x && x < p->x + lw && y >= p->y && y < p->y + lh)
+		return 1;
+	return 0;
+}
+
+static int popup_visual_contains(const struct popup *p, int x, int y)
+{
+	if (popup_bounds_contains(p, x, y))
+		return 1;
+	for (int i = 0; i < popup_count; i++)
+		if (popup_is_descendant_subsurface(&popups[i], p->surface) &&
+		    popup_visible(&popups[i]) && popup_bounds_contains(&popups[i], x, y))
+			return 1;
+	return 0;
+}
+
+/* Resolve the topmost interactive surface under screen coordinates (x, y).
+ * Walks packed popups[] from top to bottom. Click-through subsurfaces
+ * (INPUT_EMPTY, such as Firefox's MozContainerWayland rendering canvases)
+ * route hits to their nearest interactive ancestor (xdg_popup, GDK subsurface
+ * popup, visible secondary xdg_toplevel, or main_surface) in owner-local coords. */
+static int surface_hit(int x, int y, uint32_t *out_surf, int *out_dx, int *out_dy)
+{
+	*out_surf = main_surface;
+	*out_dx = 0;
+	*out_dy = 0;
+	if (!main_surface)
+		return 0;
+	for (int i = popup_count - 1; i >= 0; i--) {
+		const struct popup *p = &popups[i];
+		int mode;
+
+		if (!p->id || !popup_visible(p))
+			continue;
+		mode = surface_input_mode(p->surface);
+		if (mode != INPUT_EMPTY) {
+			if (p->toplevel && !popup_has_content(p))
+				continue;
+			if (!popup_visual_contains(p, x, y))
+				continue;
+			if (mode == INPUT_RECTS && !surface_input_contains(p->surface, x - p->x, y - p->y))
+				continue;
+			*out_surf = p->surface;
+			*out_dx = p->x;
+			*out_dy = p->y;
+			return 1;
+		}
+		/* Click-through subsurface: if its visible buffer covers (x, y),
+		 * walk up to its owning interactive popup/window. */
+		if (popup_bounds_contains(p, x, y)) {
+			uint32_t cur = p->parent;
+
+			for (int depth = 0; depth < MAX_POPUPS && cur; depth++) {
+				const struct popup *owner;
+				int om;
+
+				if (cur == main_surface)
+					break;
+				owner = popup_of(cur);
+				if (!owner || !popup_visible(owner))
+					break;
+				om = surface_input_mode(owner->surface);
+				if (om == INPUT_EMPTY) {
+					cur = owner->parent;
+					continue;
+				}
+				if (owner->toplevel && !popup_has_content(owner))
+					break;
+				if (om == INPUT_FULL ||
+				    surface_input_contains(owner->surface, x - owner->x, y - owner->y)) {
+					*out_surf = owner->surface;
+					*out_dx = owner->x;
+					*out_dy = owner->y;
+					return 1;
+				}
+				break;
+			}
+		}
+	}
+	return 1;
+}
+
+static int popup_is_ancestor_or_same(uint32_t ancestor, uint32_t surf)
+{
+	uint32_t cur = surf;
+
+	for (int depth = 0; depth < MAX_POPUPS && cur; depth++) {
+		const struct popup *p;
+
+		if (cur == ancestor)
+			return 1;
+		if (cur == main_surface)
+			return 0;
+		p = popup_of(cur);
+		if (!p)
+			return 0;
+		cur = p->parent;
+	}
+	return 0;
+}
+
+/* Dismiss grabbed xdg_popups when a pointer button is pressed outside them
+ * (and outside their descendant popups), topmost child first. */
+static void popup_dismiss_grabbed(uint32_t target_surf)
+{
+	for (int i = popup_count - 1; i >= 0; i--) {
+		struct popup *p = &popups[i];
+
+		if (p->id && p->xdg && !p->toplevel && p->grabbed &&
+		    !popup_is_ancestor_or_same(p->surface, target_surf)) {
+			event(p->id, 1, "");   /* xdg_popup.popup_done */
+			p->grabbed = 0;
+		}
+	}
+}
+
+/* Ensure the pointer is entered on whichever interactive surface lies under
+ * (pointer_x, pointer_y), using surface-local coords. While a pointer button
+ * is held, maintain an implicit grab on the current surface so a popup opening
+ * under the cursor during button-down does not receive a stray button-up. */
 static int pointer_enter(void)
 {
 	uint32_t surf = main_surface;
@@ -1124,16 +1809,20 @@ static int pointer_enter(void)
 
 	if (!pointer_id || !main_surface)
 		return 0;
-	for (int i = 0; i < MAX_POPUPS; i++) {
-		const struct popup *p = &popups[i];
+	if (pointer_buttons && pointer_inside && pointer_surface) {
+		if (pointer_surface == main_surface) {
+			pointer_dx = pointer_dy = 0;
+			return 0;
+		}
+		struct popup *held = popup_of(pointer_surface);
 
-		if (p->id && p->xdg && p->width > 0 && pointer_x >= p->x && pointer_x < p->x + p->width &&
-		    pointer_y >= p->y && pointer_y < p->y + p->height) {
-			surf = p->surface;
-			dx = p->x;
-			dy = p->y;
+		if (held && popup_visible(held)) {
+			pointer_dx = held->x;
+			pointer_dy = held->y;
+			return 0;
 		}
 	}
+	surface_hit(pointer_x, pointer_y, &surf, &dx, &dy);
 	pointer_dx = dx;
 	pointer_dy = dy;
 	if (!pointer_inside || pointer_surface != surf) {
@@ -1223,11 +1912,10 @@ static int touch_is_mouse;
 
 static int popup_at(int x, int y)
 {
-	for (int i = 0; i < MAX_POPUPS; i++)
-		if (popups[i].id && popups[i].xdg && popups[i].width > 0 && x >= popups[i].x &&
-		    x < popups[i].x + popups[i].width && y >= popups[i].y && y < popups[i].y + popups[i].height)
-			return 1;
-	return 0;
+	uint32_t surf = main_surface;
+	int dx = 0, dy = 0;
+
+	return surface_hit(x, y, &surf, &dx, &dy) && surf != main_surface;
 }
 
 void wl_set_screen(int width, int height)
@@ -1327,6 +2015,20 @@ static void pointer_to(int x, int y, uint32_t ms)
 		event(pointer_id, 2, "uff", ms, x - pointer_dx, y - pointer_dy);
 }
 
+static void flush_touch_release(uint32_t ms)
+{
+	if (!pending_touch_release_ns)
+		return;
+	pending_touch_release_ns = 0;
+	if (pointer_id) {
+		event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);
+		pointer_frame();
+	}
+	pointer_buttons &= ~(1u << (0x110 & 31));
+	if (pointer_id && !pointer_buttons && pointer_enter())
+		pointer_frame();
+}
+
 static void input(const struct cdp_input *in, uint32_t ms)
 {
 	static int touch_start_x, touch_start_y, touch_prev_y, touch_is_scroll;
@@ -1341,34 +2043,28 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		pointer_to(SCROLL_BAR_X, in->y, ms);
 		if (in->type == CDP_TOUCH_UP) {
 			event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);   /* left button up */
+			pointer_buttons &= ~(1u << (0x110 & 31));
 			touch_is_mouse = 0;
 		}
 		pointer_frame();
+		if (!touch_is_mouse && !pointer_buttons && pointer_enter())
+			pointer_frame();
 		return;
 	}
 	switch (in->type) {
 	case CDP_TOUCH_DOWN:
+		flush_touch_release(ms);
 		if (pointer_id && f == 0 && in->x >= wl_width - SCROLL_BAR_EDGE && in->y >= address_bottom &&
 		    !popup_at(in->x, in->y)) {
 			touch_is_mouse = 1;
 			pointer_to(SCROLL_BAR_X, in->y, ms);
+			pointer_buttons |= 1u << (0x110 & 31);
 			event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
 			pointer_frame();
 			break;
 		}
 		/* On the popup that is there, the topmost one, or on the window. */
-		touch_surface[f] = main_surface;
-		touch_dx[f] = touch_dy[f] = 0;
-		for (int i = 0; i < MAX_POPUPS; i++) {
-			const struct popup *p = &popups[i];
-
-			if (p->id && p->xdg && p->width > 0 && in->x >= p->x && in->x < p->x + p->width &&
-			    in->y >= p->y && in->y < p->y + p->height) {
-				touch_surface[f] = p->surface;
-				touch_dx[f] = p->x;
-				touch_dy[f] = p->y;
-			}
-		}
+		surface_hit(in->x, in->y, &touch_surface[f], &touch_dx[f], &touch_dy[f]);
 		if (pointer_id && f == 0) {
 			touch_start_x = in->x;
 			touch_start_y = touch_prev_y = in->y;
@@ -1409,6 +2105,8 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			if (!touch_is_scroll) {
 				pointer_to(in->x, in->y, ms);
 				pointer_frame();
+				popup_dismiss_grabbed(pointer_surface);
+				pointer_buttons |= 1u << (0x110 & 31);
 				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
 				pointer_frame();
 				pending_touch_release_ns = host_now_ns() + 25000000ULL;
@@ -1479,10 +2177,25 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	case CDP_BUTTON:
 		if (pointer_id) {
-			pointer_to(pointer_x, pointer_y, ms);
-			pointer_frame();
-			event(pointer_id, 3, "uuuu", serial++, ms, in->x, in->y);
-			pointer_frame();
+			uint32_t bit = 1u << ((uint32_t)in->x & 31);
+
+			if (in->y) {
+				flush_touch_release(ms);
+				pointer_to(pointer_x, pointer_y, ms);
+				pointer_frame();
+				popup_dismiss_grabbed(pointer_surface);
+				pointer_buttons |= bit;
+				event(pointer_id, 3, "uuuu", serial++, ms, in->x, 1);
+				pointer_frame();
+			} else {
+				pointer_to(pointer_x, pointer_y, ms);
+				pointer_frame();
+				event(pointer_id, 3, "uuuu", serial++, ms, in->x, 0);
+				pointer_frame();
+				pointer_buttons &= ~bit;
+				if (!pointer_buttons && pointer_enter())
+					pointer_frame();
+			}
 		}
 		break;
 	case CDP_MOTION:
@@ -1744,13 +2457,8 @@ static void wl_thread(void *arg)
 		if (lkl_sys_poll(&pfd, 1, 4) > 0 && !receive())
 			break;
 		now = host_now_ns();
-		if (pending_touch_release_ns && now >= pending_touch_release_ns) {
-			pending_touch_release_ns = 0;
-			if (pointer_id) {
-				event(pointer_id, 3, "uuuu", serial++, (uint32_t)(now / 1000000), 0x110, 0);
-				pointer_frame();
-			}
-		}
+		if (pending_touch_release_ns && now >= pending_touch_release_ns)
+			flush_touch_release((uint32_t)(now / 1000000));
 		while (host_input(&in))
 			input(&in, (uint32_t)(now / 1000000));
 		/* Into portrait, smaller first; out of it, larger after: the
