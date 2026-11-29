@@ -259,6 +259,21 @@ static void thread_main(void *arg)
 	gx_enter_frame(t->start, t);
 }
 
+static int has_live_thread_prefix(const char *prefix, size_t len)
+{
+	int found = 0;
+
+	lock();
+	for (int i = 0; i < GX_MAX_THREADS; i++) {
+		if (thread_used[i] && strncmp(threads[i].name, prefix, len) == 0) {
+			found = 1;
+			break;
+		}
+	}
+	unlock();
+	return found;
+}
+
 static long do_clone(struct gx_frame *f, struct gx_thread *self)
 {
 	uint64_t flags = f->x[0], stack = f->x[1], tls = f->x[3];
@@ -273,19 +288,30 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 			 (unsigned long)flags);
 		return -GX_ENOSYS;
 	}
-	/* Pure C++/GLib worker pools cleanly reuse existing workers on EAGAIN,
-	 * whereas Main Thread (mozStorage), Renderer/Compositor/WR (wr_window_new),
-	 * and Rust threads (glean.init) panic/crash if thread creation fails.
-	 * Reserve the top 10 Horizon threads for critical & Rust callers. */
-	critical = !(self && (
-		strncmp(self->name, "Socket Thread", 13) == 0 ||
-		strncmp(self->name, "DNS Resolver", 12) == 0 ||
-		strncmp(self->name, "StreamTrans", 11) == 0 ||
-		strncmp(self->name, "BgIOThr", 7) == 0 ||
-		strncmp(self->name, "Backgro~Pool", 12) == 0 ||
-		strncmp(self->name, "IndexedDB IO", 12) == 0 ||
-		strncmp(self->name, "SSL Cert", 8) == 0 ||
-		strncmp(self->name, "pool-", 5) == 0));
+	/* Pure C++/GLib worker pools cleanly reuse existing workers on EAGAIN
+	 * ONLY when the pool already has >= 1 live thread (nsThreadPool::PutEvent
+	 * hits MOZ_CRASH if the pool is empty). Self-pool callers guarantee a live
+	 * worker; Socket Thread may revive an idled-out pool (e.g. SSL Cert #2),
+	 * so only defer Socket Thread when all of its pools already have a worker. */
+	int pool_caller = 0;
+	if (self) {
+		if (strncmp(self->name, "DNS Resolver", 12) == 0 ||
+		    strncmp(self->name, "StreamTrans", 11) == 0 ||
+		    strncmp(self->name, "BgIOThr", 7) == 0 ||
+		    strncmp(self->name, "Backgro~Pool", 12) == 0 ||
+		    strncmp(self->name, "IndexedDB IO", 12) == 0 ||
+		    strncmp(self->name, "SSL Cert", 8) == 0 ||
+		    strncmp(self->name, "pool-", 5) == 0) {
+			pool_caller = 1;
+		} else if (strncmp(self->name, "Socket Thread", 13) == 0 &&
+			   has_live_thread_prefix("DNS Resolver", 12) &&
+			   has_live_thread_prefix("SSL Cert", 8) &&
+			   has_live_thread_prefix("StreamTrans", 11) &&
+			   has_live_thread_prefix("BgIOThr", 7)) {
+			pool_caller = 1;
+		}
+	}
+	critical = !pool_caller;
 	if (!host_thread_budget(critical))
 		return -GX_EAGAIN;
 	lock();

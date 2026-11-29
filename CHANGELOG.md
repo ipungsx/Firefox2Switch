@@ -2,6 +2,13 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.11]
+
+### Fixed
+- **Crash in `Socket Thread` after ~3 minutes (`nsThreadPool::PutEvent() - Failed to create a new thread when pool is empty`)**:
+  - After 60 seconds of idle time, worker pools such as `SSL Cert` exit their idle worker and become empty. When `Socket Thread` later revived `SSL Cert #2` while total threads were `>= 86`, returning `EAGAIN` triggered `MOZ_CRASH` inside `nsThreadPool::PutEvent()`.
+  - `do_clone()` in `gx/gsys.c` now checks whether `DNS Resolver`, `SSL Cert`, `StreamTrans`, and `BgIOThr` already have a live worker before deferring `Socket Thread`, guaranteeing that an empty pool can always spawn its first worker from the reserved thread budget.
+
 ## [v2.0.10]
 
 ### Fixed
