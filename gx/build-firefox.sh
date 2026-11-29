@@ -185,13 +185,17 @@ pref("dom.workers.maxPerDomain.chrome", 1);
 pref("javascript.options.helper_thread_count", 1);
 pref("media.av1.enabled", false);
 pref("media.ffmpeg.enabled", true);
+pref("media.ffmpeg.low-latency.enabled", true);
 pref("media.ffvpx.enabled", true);
+pref("media.ffvpx.low-latency.enabled", true);
 pref("media.num-decode-threads", 1);
+pref("media.autoplay.default", 5);
 pref("media.hardware-video-decoding.enabled", false);
 pref("media.navigator.enabled", false);
 pref("media.webspeech.synth.enabled", false);
 pref("media.webspeech.recognition.enable", false);
 pref("gfx.canvas.accelerated", false);
+pref("layout.css.backdrop-filter.enabled", false);
 pref("browser.cache.memory.capacity", 98304);
 pref("browser.cache.memory.max_entry_size", 16384);
 pref("image.mem.decode_bytes_at_a_time", 262144);
@@ -383,7 +387,25 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 	cp -L /etc/ssl/certs/ca-certificates.crt "$ROOT/etc/ssl/certs/" || exit 1
 	echo "root:x:0:0:root:/root:/bin/sh" >"$ROOT/etc/passwd"
 	echo "root:x:0:" >"$ROOT/etc/group"
-	echo "127.0.0.1 localhost" >"$ROOT/etc/hosts"
+	cat >"$ROOT/etc/hosts" <<'EOF'
+127.0.0.1 localhost
+# Zero-CPU ad/tracker blocker to speed up desktop pages & save Switch threads/sockets
+0.0.0.0 doubleclick.net g.doubleclick.net ad.doubleclick.net googleads.g.doubleclick.net securepubads.g.doubleclick.net stats.g.doubleclick.net
+0.0.0.0 googlesyndication.com pagead2.googlesyndication.com tpc.googlesyndication.com
+0.0.0.0 googleadservices.com www.googleadservices.com adservice.google.com
+0.0.0.0 googletagmanager.com www.googletagmanager.com googletagservices.com www.googletagservices.com
+0.0.0.0 google-analytics.com www.google-analytics.com ssl.google-analytics.com
+0.0.0.0 dmads.dailymotion.com ads.youtube.com
+0.0.0.0 connect.facebook.net an.facebook.com pixel.facebook.com
+0.0.0.0 cdn.taboola.com trc.taboola.com widgets.outbrain.com log.outbrain.com
+0.0.0.0 static.criteo.net gum.criteo.com bid.g.doubleclick.net
+0.0.0.0 c.amazon-adsystem.com aax.amazon-adsystem.com z-na.amazon-adsystem.com
+0.0.0.0 ads.pubmatic.com hbopenbid.pubmatic.com fastlane.rubiconproject.com
+0.0.0.0 ib.adnxs.com acdn.adnxs.com as-sec.casalemedia.com
+0.0.0.0 sb.scorecardresearch.com pixel.quantserve.com static.hotjar.com script.hotjar.com
+0.0.0.0 z.moatads.com px.moatads.com bam.nr-data.net js-agent.newrelic.com
+0.0.0.0 browser.sentry-cdn.com o0.ingest.sentry.io
+EOF
 	echo "hosts: files dns" >"$ROOT/etc/nsswitch.conf"
 	echo "nameserver 10.0.2.3" >"$ROOT/etc/resolv.conf"
 	echo "0123456789abcdef0123456789abcdef" >"$ROOT/etc/machine-id"

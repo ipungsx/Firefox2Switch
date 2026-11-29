@@ -2,6 +2,19 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.14]
+
+### Fixed
+- **Crash in `MediaSu~isor` during video playback (`no thread left (97 of them)` / `nsThreadPool::PutEvent()`)**:
+  - Fixed truncated Linux thread name matching in `gx/gsys.c` (`MediaSu~isor` and `MediaPDe~` instead of untruncated `MediaSupervisor`/`MediaPDecoder`), guarding `MediaSu~isor` against empty `MediaDecoderStateMachine` pools just like `Socket Thread`.
+  - Enabled `media.ffmpeg.low-latency.enabled = true` and `media.ffvpx.low-latency.enabled = true` so FFmpeg uses single-threaded decode instead of spawning 3–4 internal threads per video.
+  - Increased reserved Horizon OS thread headroom from 10 to **14 slots** (worker pools deferred at `82/96`).
+
+### Performance (Faster Desktop Pages)
+- **Built-in zero-CPU `/etc/hosts` ad & tracker blocker**: Blocks major ad/analytics networks (`doubleclick`, `googlesyndication`, `dmads.dailymotion.com`, `taboola`, `outbrain`, `criteo`, `pubmatic`, `hotjar`, etc.) directly in LKL with zero CPU/network cost — drastically reducing JS load, `DOM Worker` threads, and NAT socket exhaustion on desktop sites.
+- **Disabled costly CSS `backdrop-filter: blur()`** (`layout.css.backdrop-filter.enabled = false`) for much smoother Software WebRender scrolling on modern desktop sites.
+- **Blocked background video autoplay** (`media.autoplay.default = 5`) so preview/ad videos don't burn CPU and spawn decoder threads until you tap Play.
+
 ## [v2.0.13]
 
 ### Added

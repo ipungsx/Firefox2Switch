@@ -301,9 +301,12 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 		    strncmp(self->name, "Backgro~Pool", 12) == 0 ||
 		    strncmp(self->name, "IndexedDB IO", 12) == 0 ||
 		    strncmp(self->name, "SSL Cert", 8) == 0 ||
-		    strncmp(self->name, "MediaPDecoder", 13) == 0 ||
-		    strncmp(self->name, "MediaSupervisor", 15) == 0 ||
+		    strncmp(self->name, "MediaPDe", 8) == 0 ||
 		    strncmp(self->name, "pool-", 5) == 0) {
+			pool_caller = 1;
+		} else if (strncmp(self->name, "MediaSu", 7) == 0 &&
+			   has_live_thread_prefix("MediaDe", 7) &&
+			   has_live_thread_prefix("MediaPDe", 8)) {
 			pool_caller = 1;
 		} else if (strncmp(self->name, "Socket Thread", 13) == 0 &&
 			   has_live_thread_prefix("DNS Resolver", 12) &&
