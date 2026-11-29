@@ -778,6 +778,32 @@ static size_t run_of(size_t p, size_t n)
 static volatile unsigned long kernel_blocks;
 #define KERNEL_BLOCKS_MAX 8500
 
+/* Recount the true Horizon OS memory block count on demand (needed when the
+ * periodic watchdog thread is disabled in Wayland mode, since kernel_blocks
+ * only increments on map and would otherwise hit KERNEL_BLOCKS_MAX falsely). */
+static unsigned long recount_kernel_blocks(void)
+{
+	u64 addr = 0, size = 0, end;
+	unsigned long blocks = 0;
+
+	svcGetInfo(&addr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
+	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
+	end = addr + size;
+	while (addr < end) {
+		MemoryInfo info;
+		u32 page_info;
+
+		if (R_FAILED(svcQueryMemory(&info, &page_info, addr)) || !info.size)
+			break;
+		addr = info.addr + info.size;
+		if (info.type == MemType_Unmapped || info.type == MemType_Reserved)
+			continue;
+		blocks++;
+	}
+	kernel_blocks = blocks;
+	return blocks;
+}
+
 #ifndef __SWITCH2__
 static int unmap_pages(size_t p, size_t n)
 {
@@ -872,7 +898,7 @@ int host_commit(void *addr, size_t len, int prot)
 	size_t first = page_of(addr), n = len / GX_PAGE, done = 0;
 	int ret = 0;
 
-	if (kernel_blocks > KERNEL_BLOCKS_MAX) {
+	if (kernel_blocks > KERNEL_BLOCKS_MAX && recount_kernel_blocks() > KERNEL_BLOCKS_MAX) {
 		static int said;
 
 		if (!said++)
@@ -1344,7 +1370,7 @@ int host_commit(void *addr, size_t len, int prot)
 {
 	int ret;
 
-	if (kernel_blocks > KERNEL_BLOCKS_MAX) {
+	if (kernel_blocks > KERNEL_BLOCKS_MAX && recount_kernel_blocks() > KERNEL_BLOCKS_MAX) {
 		static int said;
 
 		if (!said++)
@@ -3741,6 +3767,10 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 
 	if (window_surface != EGL_NO_SURFACE || width <= 0 || height <= 0)
 		return;
+	/* Keep Switch CPU in FastLoad boost (1785 MHz, +75% speed) while Firefox
+	 * is actively rendering frames (Software WebRender is CPU-bound), dropping
+	 * back to 1020 MHz automatically after 15 s of idle. */
+	page_until = host_now_ns() + 15000000000ULL;
 	if (!wl_has_egl) {
 		if (screen_display != EGL_NO_DISPLAY) {
 			__atomic_store_n(&loader_handoff_req, 1, __ATOMIC_SEQ_CST);
