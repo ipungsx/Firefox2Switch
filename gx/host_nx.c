@@ -1845,15 +1845,15 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 10 of Horizon OS's 96 threads for critical threads
- * (Main Thread / mozStorage, Renderer, Compositor, WebRender) so expendable
- * worker pools reuse existing threads via EAGAIN instead of starving wr_window_new(). */
+/* Reserve the top 14 of Horizon OS's 96 threads for critical threads
+ * (Main Thread / mozStorage, Renderer, Compositor, WebRender, first pool workers)
+ * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
 {
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 86;
+	return count_threads() < 82;
 }
 
 void host_thread_exit(void)
