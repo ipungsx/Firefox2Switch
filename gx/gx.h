@@ -137,6 +137,19 @@ extern int gx_trace;
  * runs and its /sys is mounted, before the guest starts. One by default. */
 void gx_set_cpus(int count);
 
+/* Guest signal handlers registered via rt_sigaction (Linux aarch64 layout). */
+#define GX_NSIG 64
+#define GX_SA_SIGINFO 4
+#define GX_SA_RESETHAND 0x80000000UL
+struct gx_ksigaction {
+	uint64_t sa_handler;
+	uint64_t sa_flags;
+	uint64_t sa_restorer;
+	uint64_t sa_mask;
+};
+int gx_get_sigaction(int sig, struct gx_ksigaction *out);
+void gx_reset_sigaction(int sig);
+
 /* Host layer. */
 /* A host may refuse memory that is writable and executable at once (Horizon
  * does); the core never asks for it on its own account. */

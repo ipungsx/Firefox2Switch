@@ -374,7 +374,8 @@ static struct {
 	int keys[GX_INPUTS]; /* -K: the keyboard and mouse mode's, by input of keys.h */
 	int check_updates;   /* update.c, when the launcher starts */
 	int hires;           /* 1080p on a TV; not: gx's -l */
-} settings = { 0, 1, 1, { 0 }, 1, 1 };
+	int hw_render;       /* hardware WebRender (GPU/EGL): gx's -G */
+} settings = { 0, 1, 1, { 0 }, 1, 1, 0 };
 
 static void load_settings(void)
 {
@@ -400,6 +401,8 @@ static void load_settings(void)
 			settings.check_updates = !!atoi(v);
 		else if (!strcmp(line, "hires"))
 			settings.hires = !!atoi(v);
+		else if (!strcmp(line, "hw_render"))
+			settings.hw_render = !!atoi(v);
 		else if (!strncmp(line, "key_", 4))
 			for (int i = 0; i < GX_INPUTS; i++)
 				if (!strcmp(line + 4, gx_inputs[i].setting))
@@ -415,9 +418,9 @@ static void save_settings(void)
 
 	if (!f)
 		return;
-	fprintf(f, "diagnostics=%d\nasync_disk=%d\npriorities=%d\ncheck_updates=%d\nhires=%d\n",
+	fprintf(f, "diagnostics=%d\nasync_disk=%d\npriorities=%d\ncheck_updates=%d\nhires=%d\nhw_render=%d\n",
 		settings.diagnostics, settings.async_disk, settings.priorities, settings.check_updates,
-		settings.hires);
+		settings.hires, settings.hw_render);
 	for (int i = 0; i < GX_INPUTS; i++)
 		fprintf(f, "key_%s=%d\n", gx_inputs[i].setting, settings.keys[i]);
 	fclose(f);
@@ -504,6 +507,8 @@ static int launch(const char *url, int tv)
 		strcat(opts, "-F ");   /* a site full screen */
 	if (!settings.hires)
 		strcat(opts, "-l ");   /* 720p on a TV too */
+	if (settings.hw_render)
+		strcat(opts, "-G ");   /* hardware WebRender (GPU/EGL) */
 	if (go_mode)
 		snprintf(opts + strlen(opts), sizeof(opts) - strlen(opts), "-M%d ", go_mode);
 	if (go_portrait)
@@ -546,7 +551,7 @@ static int launch(const char *url, int tv)
 
 /* ---------- screens ---------- */
 
-enum { HOME, SETTINGS, KEYS, DOWNLOADS, SITES, SITE_EDIT, HELP };
+enum { HOME, SETTINGS, KEYS, DOWNLOADS, SITES, SITE_EDIT, HELP, ABOUT };
 static int screen = HOME, focus = 1, dialog, dialog_focus;
 /* The key picker, over KEYS: open, and the key it has the focus on (gx_keys). */
 static int picking, pick_focus;
@@ -816,11 +821,11 @@ static void draw_home(void)
 }
 
 /* Settings: rows, some under a heading. */
-enum { S_KEYS, S_UPDATES, S_CHECK, S_HIRES, S_DIAG, S_DISK, S_PRIO, S_CLEAR, S_EXPORT, S_IMPORT, S_RESET, ROWS };
+enum { S_KEYS, S_UPDATES, S_CHECK, S_HIRES, S_HWRENDER, S_DIAG, S_DISK, S_PRIO, S_CLEAR, S_EXPORT, S_IMPORT, S_RESET, S_ABOUT, ROWS };
 
 /* Where the rows are on the page of the settings, which is taller than the
  * screen: it scrolls so that the row with the focus is seen. */
-static const int settings_top[ROWS] = { 156, 288, 368, 500, 632, 712, 792, 924, 1004, 1084, 1164 };
+static const int settings_top[ROWS] = { 156, 288, 368, 500, 580, 712, 792, 872, 1004, 1084, 1164, 1244, 1376 };
 static int settings_scroll;
 
 static int row_y(int i)
@@ -882,6 +887,8 @@ static void draw_settings(void)
 	text(192, row_y(S_HIRES) - 14, 20, ACCENT, LEFT, "Screen");
 	row(S_HIRES, "1080p on a TV", "Sharper in the dock; 720p is faster");
 	switch_widget(1024, row_y(S_HIRES) + 21, settings.hires);
+	row(S_HWRENDER, "Hardware rendering", "GPU-accelerated WebRender (EGL); software is more stable");
+	switch_widget(1024, row_y(S_HWRENDER) + 21, settings.hw_render);
 
 	text(192, row_y(S_DIAG) - 14, 20, ACCENT, LEFT, "Advanced");
 	row(S_DIAG, "Diagnostics", "Profiler and network errors in firefox2switch.log");
@@ -896,6 +903,11 @@ static void draw_settings(void)
 	row(S_EXPORT, "Export profile", "Browsing data, settings and sites, to " BACKUP_SHOWN);
 	row(S_IMPORT, "Import profile", "What was exported, in place of what there is now");
 	row(S_RESET, "Reset settings", "These settings and the keys as they first were");
+
+	text(192, row_y(S_ABOUT) - 14, 20, ACCENT, LEFT, "About");
+	row(S_ABOUT, "About Firefox2Switch", "Author, credits, and open-source licenses");
+	line(1064, row_y(S_ABOUT) + 26, 1078, row_y(S_ABOUT) + 40, 4, TEXT_DIM);
+	line(1064, row_y(S_ABOUT) + 54, 1078, row_y(S_ABOUT) + 40, 4, TEXT_DIM);
 
 	/* The rows that went under the title or the hints are covered. */
 	background_band(0, SETTINGS_TOP);
@@ -1332,12 +1344,75 @@ static void draw_help(void)
 	text(104, 100, 36, TEXT, LEFT, "Help");
 }
 
+/* About screen: author, credits, and open-source legal notices. */
+static const struct {
+	int heading;
+	const char *a, *b;
+} about_lines[] = {
+	{ 1, "Firefox2Switch", NULL },
+	{ 0, "Version", GX_VERSION },
+	{ 0, "Author", "ipungsx" },
+	{ 0, "Repository", "github.com/ipungsx/Firefox2Switch" },
+	{ 0, "Description", "Native Mozilla Firefox ESR browser for Nintendo Switch" },
+
+	{ 1, "Credits", NULL },
+	{ 0, "LKL + gx", "Adapted from shodowlo/chromium-nx & mnnobre/lkl-switch" },
+	{ 0, "Browser engine", "Mozilla Firefox ESR (Gecko, SpiderMonkey, WebRender)" },
+	{ 0, "Linux kernel", "Linux Kernel Library (LKL) - github.com/lkl/linux" },
+	{ 0, "Switch SDK", "devkitPro / devkitA64 & libnx" },
+	{ 0, "Libraries", "Mesa (EGL/GLES), Wayland, GTK3, FFmpeg, libjpeg-turbo" },
+
+	{ 1, "Legal & Licenses", NULL },
+	{ 0, "Firefox2Switch", "GPL-2.0 / MIT (see LICENSE in the repository)" },
+	{ 0, "Mozilla Firefox", "Mozilla Public License 2.0 (MPL-2.0)" },
+	{ 0, "Linux / LKL", "GNU General Public License v2.0 (GPL-2.0)" },
+	{ 0, "libnx / Mesa", "ISC / MIT open-source licenses" },
+	{ 0, "Trademarks", "Firefox is a trademark of the Mozilla Foundation." },
+	{ 0, "", "Nintendo Switch is a trademark of Nintendo Co., Ltd." },
+	{ 0, "Disclaimer", "Independent open-source project; not affiliated with" },
+	{ 0, "", "Mozilla or Nintendo. Provided \"as is\" without warranty." },
+};
+#define ABOUT_COUNT ((int)(sizeof(about_lines) / sizeof(about_lines[0])))
+static int about_scroll;
+
+static int about_height(void)
+{
+	int h = 20;
+
+	for (int i = 0; i < ABOUT_COUNT; i++)
+		h += about_lines[i].heading ? (i ? 58 : 40) : 36;
+	return h + 20;
+}
+
+static void draw_about(void)
+{
+	int y = SETTINGS_TOP + 20 - about_scroll;
+
+	for (int i = 0; i < ABOUT_COUNT; i++) {
+		if (about_lines[i].heading) {
+			y += i ? 58 : 40;
+			text(160, y, 22, ACCENT, LEFT, about_lines[i].a);
+		} else {
+			y += 36;
+			text(180, y, 21, TEXT, LEFT, about_lines[i].a);
+			text(440, y, 20, TEXT_DIM, LEFT, about_lines[i].b);
+		}
+	}
+	background_band(0, SETTINGS_TOP);
+	background_band(SETTINGS_BOTTOM, H);
+	status_bar();
+	line(64, 88, 82, 70, 5, TEXT);
+	line(64, 88, 82, 106, 5, TEXT);
+	text(104, 100, 36, TEXT, LEFT, "About");
+}
+
 /* ---------- scrolling by touch ---------- */
 
 static int scrolls(void)
 {
 	return !dialog && !picking &&
-	       (screen == SETTINGS || screen == DOWNLOADS || screen == SITES || screen == HELP);
+	       (screen == SETTINGS || screen == DOWNLOADS || screen == SITES ||
+		screen == HELP || screen == ABOUT);
 }
 
 /* How far the screen's list is scrolled, in pixels. */
@@ -1352,6 +1427,8 @@ static int get_scroll(void)
 		return site_scroll * SITE_ROW;
 	case HELP:
 		return help_scroll;
+	case ABOUT:
+		return about_scroll;
 	}
 	return 0;
 }
@@ -1376,6 +1453,9 @@ static void set_scroll(int px)
 		break;
 	case HELP:
 		help_scroll = clamp(px, help_height() - (SETTINGS_BOTTOM - SETTINGS_TOP));
+		break;
+	case ABOUT:
+		about_scroll = clamp(px, about_height() - (SETTINGS_BOTTOM - SETTINGS_TOP));
 		break;
 	}
 }
@@ -1622,7 +1702,7 @@ static void draw_hints(void)
 			screen == DOWNLOADS ? (download_count ? "A  Delete     B  Back" : "B  Back") :
 			screen == SITES ? (focus ? "A  Open     X  Edit     B  Back" : "A  Add     B  Back") :
 			screen == SITE_EDIT ? "A  Change     B  Cancel" :
-			screen == HELP ? "B  Back" :
+			screen == HELP || screen == ABOUT ? "B  Back" :
 			"A  Change     B  Back     +  Exit";
 
 	text(W / 2, H - 18, 20, TEXT_DIM, CENTER, h);
@@ -2005,6 +2085,8 @@ static int activate(void)
 		}
 		return NONE;
 	}
+	if (screen == HELP || screen == ABOUT)
+		return NONE;
 	switch (focus) {
 	case S_KEYS:
 		screen = KEYS;
@@ -2018,6 +2100,9 @@ static int activate(void)
 		return NONE;
 	case S_HIRES:
 		settings.hires = !settings.hires;
+		break;
+	case S_HWRENDER:
+		settings.hw_render = !settings.hw_render;
 		break;
 	case S_DIAG:
 		settings.diagnostics = !settings.diagnostics;
@@ -2051,6 +2136,10 @@ static int activate(void)
 	case S_RESET:
 		dialog = DIALOG_RESET;
 		dialog_focus = 0;
+		return NONE;
+	case S_ABOUT:
+		screen = ABOUT;
+		about_scroll = 0;
 		return NONE;
 	}
 	save_settings();
@@ -2090,6 +2179,9 @@ static void back(void)
 	} else if (screen == HELP) {
 		screen = HOME;
 		focus = 1 + APP_HELP;
+	} else if (screen == ABOUT) {
+		screen = SETTINGS;
+		focus = S_ABOUT;
 	} else if (screen == SETTINGS) {
 		screen = HOME;
 		focus = APPS;
@@ -2113,6 +2205,10 @@ static void move(int dx, int dy)
 	follow_focus = 1;
 	if (screen == HELP) {
 		set_scroll(help_scroll + dy * 72);
+		return;
+	}
+	if (screen == ABOUT) {
+		set_scroll(about_scroll + dy * 72);
 		return;
 	}
 	if (screen == SITES) {
@@ -2183,7 +2279,7 @@ static int tap(int x, int y)
 			picking = 0;
 		return NONE;
 	}
-	if (screen == HELP) {
+	if (screen == HELP || screen == ABOUT) {
 		if (x < 140 && y < 150)
 			back();
 		return NONE;
@@ -2444,6 +2540,8 @@ int launcher_main(int argc, char **argv)
 			draw_site_edit();
 		else if (screen == HELP)
 			draw_help();
+		else if (screen == ABOUT)
+			draw_about();
 		else
 			draw_settings();
 		if (picking)

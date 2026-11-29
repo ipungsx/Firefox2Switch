@@ -9,6 +9,16 @@ All notable changes to **Firefox2Switch** are documented in this file.
   - Every crash, abnormal guest exit (`host_exit` with non-zero code), or hung browser exit now archives `firefox2switch.log` into a unique chronological file in `sdmc:/switch/Firefox2Switch/logs<N>.log` (picking `max_existing + 1`) so multiple crashes can be collected without overwriting earlier logs.
   - Added a `.running` session sentinel checked at startup (`archive_unclean_log()`): even hard freezes or Atmosphère panics that terminate the app before the crash dialog runs are automatically rescued into the next `logs<N>.log` on the following launch before opening a fresh `firefox2switch.log`.
   - Updated the Switch crash dialog (`say_crashed()`) to display the exact archived log filename (`sdmc:/switch/Firefox2Switch/logs<N>.log`). Normal clean exits still remove `.running` without creating extra `logs*.log` files.
+- **Hardware rendering toggle in Launcher Settings (`Settings -> Screen -> Hardware rendering`)**:
+  - Added a persistent `hw_render` option in `settings.ini` (off by default for Software WebRender stability) that passes `-G` via `launch.txt` to enable GPU-accelerated WebRender (`EGL/GLES`) and WebGL through `/root/user.js` and `MOZ_WEBRENDER=1` / `MOZ_ACCELERATED=1`.
+- **About page in Launcher Settings (`Settings -> About -> About Firefox2Switch`)**:
+  - Added a scrollable About screen displaying version info, author (`ipungsx`), repository link, project credits, open-source licenses (`GPL-2.0`, `MIT`, `MPL-2.0`, `ISC`), and trademark/disclaimer notices.
+
+### Fixed
+- **WebAssembly `exception 0x100` (`esr 0x2000000` / `SIGILL`) crash inside Wasm JIT code (`WasmInstanceObject::callExport`)**:
+  - **Root cause**: `gx/gsys.c` treated `rt_sigaction` (syscall 134) as a no-op returning `0`, which tricked SpiderMonkey's `EnsureProcessSignalHandlers()` into believing POSIX signal handlers (`SIGILL`, `SIGSEGV`, `SIGBUS`) were active. When WebAssembly Baseline JIT executed a trap instruction (`udf`/`hlt` -> `ESR 0x02000000` / Horizon `exception 0x100`), `gx/nx/exception.S` had no `EC=0x00` handler and never invoked SpiderMonkey's `WasmTrapHandler`, crashing the browser instead of throwing a JS `WebAssembly.RuntimeError`.
+  - Implemented real `rt_sigaction` handler storage/retrieval in `gx/gsys.c` (`gx_get_sigaction()` / `gx_reset_sigaction()`), extended `gx/nx/exception.S` to save `x19-x28` and dispatch `EC=0x00` (`SIGILL`) and unhandled `EC=0x20`/`0x24` (`SIGSEGV`) to `gx_nx_signal()` in `gx/host_nx.c` with full Linux AArch64 `siginfo_t` and `ucontext_t` (`pc`, `sp`, `regs[0..30]`, `fault_address`, `pstate`).
+  - Added `javascript.options.wasm_optimizingjit = false` and `javascript.options.wasm_disable_huge_memory = true` in `gx/build-firefox.sh` to keep Wasm lightweight and avoid 6 GB `PROT_NONE` guard slabs on Switch.
 
 ## [v2.0.19]
 

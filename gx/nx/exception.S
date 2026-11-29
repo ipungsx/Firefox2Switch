@@ -70,11 +70,13 @@ CODE_BEGIN __libnx_exception_entry
 .Lgx_not_counter:
     // gx, a second addition: a jump or an access that memory refused may be
     // to memory that is writable or executable by turns (gmem.c), which the
-    // fault is there to turn around. To find out takes C, and everything C
-    // may change is the thread's still, so it is kept: x9-x18 and the vector
-    // registers.
+    // fault is there to turn around; and an undefined instruction (EC 0x00) or
+    // unhandled memory abort may be a guest signal (e.g. SpiderMonkey Wasm
+    // SIGILL/SIGSEGV trap). Save x9-x29 and q0-q31 so C and a guest signal
+    // handler can inspect/update the full register state.
     ldr w2, [x1, #108]
     lsr w2, w2, #26
+    cbz w2, 1f                  // undefined instruction (SIGILL)
     cmp w2, #0x20               // instruction abort
     beq 1f
     cmp w2, #0x24               // data abort
@@ -104,13 +106,40 @@ CODE_BEGIN __libnx_exception_entry
     .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     str q\n, [x5, #(\n * 16)]
     .endr
+    add x5, x4, #640
+    stp x19, x20, [x5, #0]
+    stp x21, x22, [x5, #16]
+    stp x23, x24, [x5, #32]
+    stp x25, x26, [x5, #48]
+    stp x27, x28, [x5, #64]
     mov sp, x4
+    cbz w2, .Lgx_do_sigill
     ldr x0, [x1, #112]          // the address that was refused
     cmp w2, #0x20
     cset w1, eq                 // as a jump?
     bl gx_nx_fault
     mov w7, w0
+    cbnz w7, .Lgx_fault_restore
+    ldr x0, [sp, #8]            // kernel exception context (x1)
+    mov x1, sp                  // saved register frame
+    mov w2, #11                 // SIGSEGV
+    bl gx_nx_signal
+    mov w7, w0
+    b .Lgx_fault_restore
+.Lgx_do_sigill:
+    ldr x0, [sp, #8]            // kernel exception context (x1)
+    mov x1, sp                  // saved register frame
+    mov w2, #4                  // SIGILL
+    bl gx_nx_signal
+    mov w7, w0
+.Lgx_fault_restore:
     mov x4, sp
+    add x5, x4, #640
+    ldp x19, x20, [x5, #0]
+    ldp x21, x22, [x5, #16]
+    ldp x23, x24, [x5, #32]
+    ldp x25, x26, [x5, #48]
+    ldp x27, x28, [x5, #64]
     add x5, x4, #128
     .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     ldr q\n, [x5, #(\n * 16)]
