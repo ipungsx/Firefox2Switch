@@ -1612,12 +1612,14 @@ struct start {
 static struct start *ended;
 static Mutex ended_lock;
 
+extern void nx_bury_threads(void);
 static void forget_thread(Handle handle);
 
 static void bury_threads(void)
 {
 	struct start *s;
 
+	nx_bury_threads();
 	mutexLock(&ended_lock);
 	s = ended;
 	ended = NULL;
@@ -1639,6 +1641,7 @@ static int next_core;
 /* Every thread of the process, by its handle: when everything stops, where
  * each of them is is all there is to go by (see report_stuck()). */
 #define MAX_KNOWN 512
+static Mutex known_lock;
 static struct {
 	Handle handle;
 	const char *what;
@@ -1647,12 +1650,21 @@ static int known_count;
 
 static void know_thread(Handle handle, const char *what)
 {
-	int slot = __atomic_fetch_add(&known_count, 1, __ATOMIC_SEQ_CST);
-
-	if (slot < MAX_KNOWN) {
-		known[slot].what = what;
-		known[slot].handle = handle;
+	mutexLock(&known_lock);
+	for (int i = 0; i < known_count && i < MAX_KNOWN; i++) {
+		if (!known[i].handle) {
+			known[i].what = what;
+			known[i].handle = handle;
+			mutexUnlock(&known_lock);
+			return;
+		}
 	}
+	if (known_count < MAX_KNOWN) {
+		known[known_count].what = what;
+		known[known_count].handle = handle;
+		known_count++;
+	}
+	mutexUnlock(&known_lock);
 }
 
 /* For nx_host.c, which makes the kernel's timer threads. */
@@ -1665,16 +1677,50 @@ static int count_threads(void)
 {
 	int count = 0;
 
+	mutexLock(&known_lock);
 	for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
 		count += known[i].handle != 0;
+	mutexUnlock(&known_lock);
 	return count;
 }
 
 static void forget_thread(Handle handle)
 {
+	if (!handle)
+		return;
+	mutexLock(&known_lock);
 	for (int i = 0; i < known_count && i < MAX_KNOWN; i++)
 		if (known[i].handle == handle)
 			known[i].handle = 0;
+	mutexUnlock(&known_lock);
+}
+
+void gx_forget_thread(Handle handle)
+{
+	forget_thread(handle);
+}
+
+static void dump_thread_breakdown(void)
+{
+	int n_ours = 0, n_kernel = 0, n_timer = 0, n_other = 0;
+
+	mutexLock(&known_lock);
+	for (int i = 0; i < known_count && i < MAX_KNOWN; i++) {
+		if (!known[i].handle)
+			continue;
+		if (known[i].what && !strcmp(known[i].what, "ours"))
+			n_ours++;
+		else if (known[i].what && !strcmp(known[i].what, "kernel"))
+			n_kernel++;
+		else if (known[i].what && !strcmp(known[i].what, "timer"))
+			n_timer++;
+		else
+			n_other++;
+	}
+	mutexUnlock(&known_lock);
+	host_log("gx: threads breakdown: guest/ours=%d kernel=%d timer=%d host=%d\n",
+		 n_ours, n_kernel, n_timer, n_other);
+	gx_report_threads();
 }
 
 static void thread_start(void *p)
@@ -1700,9 +1746,13 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	 * a few tabs with Discord's workers went past them: refused, its
 	 * pthread_create() failed and it ended. Its pools give back the
 	 * threads they no longer use: one of them is waited for, a while. */
-	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 100; tries++) {
-		if (!tries)
+	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 50; tries++) {
+		if (!tries) {
+			static int dumped;
 			host_log("gx: no thread left (%d of them): waiting for one\n", count_threads());
+			if (dumped < 3 && ++dumped)
+				dump_thread_breakdown();
+		}
 		svcSleepThread(100000000ULL);
 		bury_threads();
 		rc = threadCreate(&s->thread, thread_start, s, NULL, stack, GUEST_PRIO, core);
@@ -1717,8 +1767,10 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 		svcSetThreadCoreMask(s->thread.handle, core, cores);
 		know_thread(s->thread.handle, "ours");
 		rc = threadStart(&s->thread);
-		if (R_FAILED(rc))
+		if (R_FAILED(rc)) {
+			forget_thread(s->thread.handle);
 			threadClose(&s->thread);
+		}
 	}
 	if (R_FAILED(rc)) {
 		host_log("gx: cannot start a thread (%#x), with %d of them\n", rc, count_threads());
@@ -1845,15 +1897,15 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 14 of Horizon OS's 96 threads for critical threads
- * (Main Thread / mozStorage, Renderer, Compositor, WebRender, first pool workers)
+/* Reserve the top 22 of Horizon OS's 96 threads for critical threads
+ * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink)
  * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
 {
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 82;
+	return count_threads() < 74;
 }
 
 void host_thread_exit(void)
@@ -2095,12 +2147,15 @@ static void *gl_raw(const char *name)
 	return (void *)eglGetProcAddress(name);
 }
 
+static void screen_release_for_guest(void);
+
 /* The screen, for glwin.c, which the console gives up. */
 static void *gl_screen(void *dpy, void *config)
 {
 	NWindow *win = nwindowGetDefault();
 	int portrait = wl_height > wl_width;
 
+	screen_release_for_guest();
 	console_off();
 	/* In pixels: on a TV, 1.5 of them to the window's every unit (wl.h). */
 	u32 w = (u32)(wl_width * wl_scale + 0.5f), h = (u32)(wl_height * wl_scale + 0.5f);
@@ -2782,6 +2837,45 @@ static void gx_audio_close(void)
 	gx_audio_stream_drop(audio_legacy);
 }
 
+static Mutex picker_lock;
+static int gx_picker_state;         /* 0=idle, 1=open requested, 2=picking, 3=picked, -1=cancelled */
+static char gx_picker_path[1100];
+
+static long gx_file_pick_open(void)
+{
+	mutexLock(&picker_lock);
+	gx_picker_path[0] = 0;
+	gx_picker_state = 1;
+	mutexUnlock(&picker_lock);
+	host_log("gx: file picker requested by Firefox\n");
+	return 0;
+}
+
+static long gx_file_pick_poll(char *out, long cap)
+{
+	long st;
+
+	mutexLock(&picker_lock);
+	if (gx_picker_state == 3) {
+		if (out && cap > 0) {
+			size_t n = strlen(gx_picker_path);
+			if ((long)n >= cap)
+				n = (size_t)(cap - 1);
+			memcpy(out, gx_picker_path, n);
+			out[n] = 0;
+		}
+		gx_picker_state = 0;
+		st = 1;
+	} else if (gx_picker_state == -1 || gx_picker_state == 0) {
+		gx_picker_state = 0;
+		st = -1;
+	} else {
+		st = 0;
+	}
+	mutexUnlock(&picker_lock);
+	return st;
+}
+
 static void *host_symbol_find(const char *name)
 {
 	static const struct {
@@ -2820,6 +2914,10 @@ static void *host_symbol_find(const char *name)
 #endif
 	};
 
+	if (!strcmp(name, "gx_file_pick_open"))
+		return gx_file_pick_open;
+	if (!strcmp(name, "gx_file_pick_poll"))
+		return gx_file_pick_poll;
 	if (!strcmp(name, "gx_audio_stream_open"))
 		return gx_audio_stream_open;
 	if (!strcmp(name, "gx_audio_stream_write"))
@@ -3540,6 +3638,27 @@ static int screen_open(void)
 	return 0;
 }
 
+static void screen_release_for_guest(void)
+{
+	if (screen_display == EGL_NO_DISPLAY)
+		return;
+	if (loader_active) {
+		__atomic_store_n(&loader_handoff_req, 1, __ATOMIC_SEQ_CST);
+		for (int i = 0; i < 200 && !__atomic_load_n(&loader_handed_off, __ATOMIC_SEQ_CST); i++)
+			svcSleepThread(2000000ULL);
+	}
+	eglMakeCurrent(screen_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	if (screen_surface != EGL_NO_SURFACE) {
+		eglDestroySurface(screen_display, screen_surface);
+		screen_surface = EGL_NO_SURFACE;
+	}
+	if (screen_context != EGL_NO_CONTEXT) {
+		eglDestroyContext(screen_display, screen_context);
+		screen_context = EGL_NO_CONTEXT;
+	}
+	screen_ready = 0;
+}
+
 static void screen_draw_quad(GLuint tex, int x, int y, int w, int h, int screen_w, int screen_h, int blue_first)
 {
 	float x0 = 2.0f * (float)x / (float)screen_w - 1.0f;
@@ -3798,7 +3917,10 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 		pixels = packed;
 	}
 	glBindTexture(GL_TEXTURE_2D, screen_tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	if (sw_has_frame && sw_last_w == width && sw_last_h == height)
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	else
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	sw_last_w = width;
 	sw_last_h = height;
 	sw_has_frame = 1;
@@ -4262,6 +4384,12 @@ static int overlay_chose(int what, struct cdp_input *in)
 	if (what == OVERLAY_NONE)
 		return 0;
 	overlay_close();
+	if (what != OVERLAY_PICKED) {
+		mutexLock(&picker_lock);
+		if (gx_picker_state == 2)
+			gx_picker_state = -1;
+		mutexUnlock(&picker_lock);
+	}
 	switch (what) {
 	case OVERLAY_FULL_SCREEN:
 		in->type = CDP_KEY;
@@ -4280,6 +4408,13 @@ static int overlay_chose(int what, struct cdp_input *in)
 		char path[1100];
 
 		snprintf(path, sizeof(path), "/root/SD/%s", overlay_picked() + strlen("sdmc:/"));
+		mutexLock(&picker_lock);
+		if (gx_picker_state == 2) {
+			snprintf(gx_picker_path, sizeof(gx_picker_path), "%s", path);
+			gx_picker_state = 3;
+		}
+		mutexUnlock(&picker_lock);
+		host_log("gx: file picked: %s\n", path);
 		cdp_file_chosen(path);
 		return 0;
 	}
@@ -4607,7 +4742,15 @@ static int poll_input(struct cdp_input *in)
 	memset(in, 0, sizeof(*in));
 	if (wayland) {
 		/* A page wants a file: the picker (overlay.c), over anything. */
-		if (cdp_file_wanted()) {
+		int want_picker = cdp_file_wanted();
+
+		mutexLock(&picker_lock);
+		if (gx_picker_state == 1) {
+			gx_picker_state = 2;
+			want_picker = 1;
+		}
+		mutexUnlock(&picker_lock);
+		if (want_picker) {
 			overlay_close();
 			game_release();
 			overlay_picker_open();
@@ -4662,6 +4805,7 @@ static int poll_input(struct cdp_input *in)
 		for (int f = 0; f < WL_FINGERS; f++)
 			any |= fingers[f].used;
 		if (count) {
+			page_until = host_now_ns() + 15000000000ULL;
 			cursor_hide(now);
 			/* A finger put down while the overlay is open is the
 			 * overlay's, and all of them until they are lifted. */
@@ -4718,6 +4862,8 @@ static int poll_input(struct cdp_input *in)
 		keyboard_poll();
 	padUpdate(&pad);
 	down = padGetButtonsDown(&pad);
+	if (down)
+		page_until = host_now_ns() + 15000000000ULL;
 	/* + opens the overlay (overlay.c), which has the pad until it closes;
 	 * held, in controller mode, where a short press is Start. */
 	if (wayland && !overlay_is_open() &&
@@ -5212,6 +5358,7 @@ static void run(void *arg)
 		"PATH=/bin:/usr/bin",
 		"HOME=/root",
 		"LD_LIBRARY_PATH=/usr/lib/firefox-esr:/lib",
+		"LD_PRELOAD=/lib/libgxfilepicker.so",
 		"TMPDIR=/tmp",
 		"XDG_RUNTIME_DIR=/run",
 		"WAYLAND_DISPLAY=wayland-0",
@@ -5220,7 +5367,10 @@ static void run(void *arg)
 		"MOZ_DISABLE_WAYLAND_PROXY=1",
 		"MOZ_FORCE_DISABLE_E10S=1",
 		"RAYON_NUM_THREADS=1",
+		"STYLO_THREADS=1",
 		"OMP_NUM_THREADS=1",
+		"GIO_USE_VFS=local",
+		"GSETTINGS_BACKEND=memory",
 		"GTK_A11Y=none",
 		"NO_AT_BRIDGE=1",
 		"MOZ_NO_REMOTE=1",

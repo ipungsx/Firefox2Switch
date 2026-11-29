@@ -84,9 +84,24 @@ pref("fission.autostart", false);
 pref("fission.autostart.session", false);
 pref("extensions.webextensions.remote", false);
 pref("dom.ipc.processCount", 1);
+pref("dom.ipc.forkserver.enable", false);
 pref("layers.gpu-process.enabled", false);
+pref("layers.omtp.enabled", false);
 pref("media.rdd-process.enabled", false);
+pref("media.rdd-ffmpeg.enabled", false);
+pref("media.rdd-ffvpx.enabled", false);
+pref("media.rdd-opus.enabled", false);
+pref("media.rdd-theora.enabled", false);
+pref("media.rdd-vorbis.enabled", false);
+pref("media.rdd-vpx.enabled", false);
+pref("media.rdd-wav.enabled", false);
 pref("media.utility-process.enabled", false);
+pref("media.utility-ffmpeg.enabled", false);
+pref("media.utility-ffvpx.enabled", false);
+pref("media.utility-opus.enabled", false);
+pref("media.utility-vorbis.enabled", false);
+pref("media.utility-wav.enabled", false);
+pref("media.audioipc.pool_size", 1);
 pref("network.process.enabled", false);
 pref("security.sandbox.gmp.level", 0);
 pref("security.sandbox.rdd.level", 0);
@@ -106,12 +121,12 @@ pref("widget.dmabuf.force-enabled", false);
 pref("gfx.webrender.software", true);
 pref("dom.max_script_run_time", 0);
 pref("dom.max_chrome_script_run_time", 0);
-// Switch hardware stability: keep single-threaded Baseline JIT fast, disable Ion & background thread pools
-// to stay well under Horizon OS's 96-thread limit
-pref("javascript.options.ion", false);
+// Switch performance & stability: enable Baseline + IonMonkey + Wasm JIT on-thread
+// (concurrent_recompilation=false keeps 0 extra compiler threads under Horizon's 96-thread limit)
+pref("javascript.options.ion", true);
 pref("javascript.options.baselinejit", true);
 pref("javascript.options.wasm_ionjit", false);
-pref("javascript.options.wasm_baselinejit", false);
+pref("javascript.options.wasm_baselinejit", true);
 pref("javascript.options.concurrent_recompilation", false);
 pref("javascript.options.mem.high_water_mark", 64);
 pref("image.multithreaded_decoding.limit", 1);
@@ -126,6 +141,10 @@ pref("media.gmp-gmpopenh264.enabled", false);
 pref("media.gmp-widevinecdm.enabled", false);
 pref("media.gmp.decoder.enabled", false);
 pref("accessibility.force_disabled", 1);
+// Route <input type="file"> through lightweight GtkFileChooserNative intercepted by libgxfilepicker.so
+pref("widget.use-xdg-desktop-portal.file-picker", 1);
+pref("browser.download.useDownloadDir", true);
+pref("browser.download.folderList", 1);
 // Use RAM cache instead of SD card disk cache (eliminates Cache2 & BgIOThreadPool threads)
 pref("browser.cache.disk.enable", false);
 pref("browser.cache.memory.enable", true);
@@ -171,9 +190,9 @@ pref("network.predictor.enabled", false);
 pref("network.prefetch-next", false);
 pref("network.http.http3.enabled", false);
 pref("network.http.speculative-parallel-limit", 0);
-pref("network.http.max-connections", 12);
-pref("network.http.max-persistent-connections-per-server", 4);
-pref("network.http.max-urgent-start-excessive-connections-per-host", 2);
+pref("network.http.max-connections", 24);
+pref("network.http.max-persistent-connections-per-server", 6);
+pref("network.http.max-urgent-start-excessive-connections-per-host", 3);
 pref("network.http.keep-alive.timeout", 30);
 pref("network.dnsCacheExpiration", 300);
 // Ultra-light 30 FPS profile: reduced motion, no AV1 multi-thread decode, no RemoteSettings/OCSP/bfcache
@@ -409,6 +428,14 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 		"$A/asound.o" "$A/host.o" "$A/rest.c" -o "$ROOT/lib/libasound.so.2" || exit 1
 	ln -sf libasound.so.2 "$ROOT/lib/libasound.so"
 
+	# Build gx's GTK3 file picker shim (libgxfilepicker.so) for Switch SD card uploads
+	F=$OUT/filepicker
+	mkdir -p "$F"
+	printf 'GX_THUNK(gx_file_pick_open)\nGX_THUNK(gx_file_pick_poll)\n' >"$F/host.list"
+	$CC -O2 -g -Wall -fPIC -c "$SRC/guest/filepicker.c" -o "$F/filepicker.o" || exit 1
+	$CC -O2 -g -Wall -fPIC -DGX_LIST="\"$F/host.list\"" -c "$SRC/guest/hostlib.c" -o "$F/host.o" || exit 1
+	$CC -shared -Wl,-soname,libgxfilepicker.so "$F/filepicker.o" "$F/host.o" -ldl -o "$ROOT/lib/libgxfilepicker.so" || exit 1
+
 	cp -rL /usr/share/fonts/truetype "$ROOT/usr/share/fonts/" || exit 1
 	cp -rL /etc/fonts "$ROOT/etc/" || exit 1
 	cp -L /etc/ssl/certs/ca-certificates.crt "$ROOT/etc/ssl/certs/" || exit 1
@@ -463,7 +490,7 @@ EOF
 	gzip -9 -k "$OUT/profile.ext4" || exit 1
 
 	# Command line for build-nx.sh / host_nx.c
-	echo "-A$FULL_ADDRESS -e HOME=/root -e GDK_BACKEND=wayland -e MOZ_ENABLE_WAYLAND=1 -e MOZ_FORCE_DISABLE_E10S=1 -e MOZ_DISABLE_CONTENT_SANDBOX=1 -e MOZ_DISABLE_GMP_SANDBOX=1 -e MOZ_DISABLE_RDD_SANDBOX=1 -e MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 -e MOZ_DISABLE_UTILITY_SANDBOX=1 -e LD_LIBRARY_PATH=/usr/lib/firefox-esr:/lib /usr/lib/firefox-esr/firefox-esr $FULL_FLAGS" >"$OUT/firefox-full.cmd"
+	echo "-A$FULL_ADDRESS -e HOME=/root -e GDK_BACKEND=wayland -e MOZ_ENABLE_WAYLAND=1 -e MOZ_FORCE_DISABLE_E10S=1 -e MOZ_DISABLE_CONTENT_SANDBOX=1 -e MOZ_DISABLE_GMP_SANDBOX=1 -e MOZ_DISABLE_RDD_SANDBOX=1 -e MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 -e MOZ_DISABLE_UTILITY_SANDBOX=1 -e STYLO_THREADS=1 -e GIO_USE_VFS=local -e GSETTINGS_BACKEND=memory -e LD_PRELOAD=/lib/libgxfilepicker.so -e LD_LIBRARY_PATH=/usr/lib/firefox-esr:/lib /usr/lib/firefox-esr/firefox-esr $FULL_FLAGS" >"$OUT/firefox-full.cmd"
 fi
 
 [ -z "${NO_TESTS:-}" ] || exit 0

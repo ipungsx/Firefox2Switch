@@ -220,8 +220,8 @@ int host_thread_budget(int critical)
 		}
 		return 1;
 	}
-	if (cur >= 82) {
-		fprintf(stderr, "gx: [sim-switch] pool thread deferred at %d/96 (reserving 14 for critical)\n", cur);
+	if (cur >= 74) {
+		fprintf(stderr, "gx: [sim-switch] pool thread deferred at %d/96 (reserving 22 for critical)\n", cur);
 		return 0;
 	}
 	return 1;
@@ -715,12 +715,17 @@ static void gx_audio_stream_close(long id)
 	gx_audio_close();
 }
 
+static long gx_file_pick_open(void) { return -1; }
+static long gx_file_pick_poll(char *out, long cap) { (void)out; (void)cap; return -1; }
+
 static void *audio_symbol(const char *name)
 {
 	static const struct {
 		const char *name;
 		void *fn;
 	} ours[] = {
+		{ "gx_file_pick_open", gx_file_pick_open },
+		{ "gx_file_pick_poll", gx_file_pick_poll },
 		{ "gx_audio_open", gx_audio_open },   { "gx_audio_write", gx_audio_write },
 		{ "gx_audio_queued", gx_audio_queued }, { "gx_audio_drop", gx_audio_drop },
 		{ "gx_audio_close", gx_audio_close },

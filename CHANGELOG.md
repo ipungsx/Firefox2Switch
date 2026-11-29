@@ -2,6 +2,26 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.17]
+
+### Added
+- **Working file uploads from Switch SD card (`<input type="file">`) & Save As downloads**:
+  - Added `libgxfilepicker.so` (`gx/guest/filepicker.c` via `LD_PRELOAD`) bridging Firefox's GTK3 `GtkFileChooserNative` / `GtkFileChooserDialog` directly to Switch's built-in SD card file picker overlay (`gx/overlay.c` + `/root/SD` mounted at `sdmc:/`) with both controller (`D-pad` / `A` / `B` / `+`) and touchscreen support.
+  - Wired `gx_file_pick_open` / `gx_file_pick_poll` hostcalls in `gx/host_nx.c`, enabled lightweight `widget.use-xdg-desktop-portal.file-picker = 1`, and guarded `main_surface` in `gx/wl.c` against secondary toplevel dialogs.
+  - "Save As" dialogs automatically route straight to `/root/Downloads` (`sdmc:/switch/Firefox2Switch/Downloads/`).
+
+### Fixed
+- **Horizon OS 96-thread exhaustion crash on YouTube (`MediaDe~hine #1` / `no thread left (97 of them)` / `0x10801`)**:
+  - **Fixed LKL detached kernel thread handle leak in `nro/source/nx_host.c`**: Exited detached LKL threads (`nx_thread_detach` + `nx_thread_exit`) previously never closed their Horizon OS `Thread` handle, permanently leaking kernel thread slots out of the 96-thread limit. Added `nx_bury_threads()` reaping and `gx_forget_thread()` cleanup on join/reap/timer free.
+  - **Fixed `known[]` thread slot exhaustion in `gx/host_nx.c`**: Added mutex protection and freed-slot reuse in `know_thread()`, lowered worker-pool deferral cap from `82/96` to `74/96` (reserving **22** Horizon OS slots for critical rendering/media/timer threads), and logged full thread breakdown if `0x10801` ever occurs.
+  - **Fixed dead-code `Socket Thread` deferral in `gx/gsys.c`**: Removed the `BgIOThr` prerequisite (always false when disk cache is disabled) so `Socket Thread` properly reuses existing `DNS Resolver`, `SSL Cert`, and `StreamTrans` workers; added `ImgDecoder` self-pool deferral.
+  - **Eliminated extra Firefox/GTK/Stylo threads**: Added `STYLO_THREADS=1`, `GIO_USE_VFS=local`, `GSETTINGS_BACKEND=memory`, `layers.omtp.enabled = false`, `media.audioipc.pool_size = 1`, and disabled `dom.ipc.forkserver.enable` and all `media.rdd-*` / `media.utility-*` subprocess launch attempts.
+
+### Performance (Faster Heavy Pages & YouTube)
+- **Enabled SpiderMonkey IonMonkey JIT + WebAssembly Baseline JIT** (`javascript.options.ion = true`, `javascript.options.wasm_baselinejit = true`, single-threaded with `concurrent_recompilation = false` for 0 extra threads) for 2–4× faster JS execution on heavy sites like YouTube.
+- **Sustained 1785 MHz Switch CPU boost during page loads**: Refreshed `page_until` immediately on button press and touch input in `gx/host_nx.c` so heavy JS loads don't drop back to 1020 MHz before painting.
+- **Faster GPU frame uploads & parallel HTTP**: Reused `screen_tex` via `glTexSubImage2D` instead of reallocating GPU texture storage every frame in `host_present()`, added clean EGL handoff in `gl_screen()`, and raised HTTP connections to `24` (`6` per host, 0 extra threads).
+
 ## [v2.0.16]
 
 ### Fixed
