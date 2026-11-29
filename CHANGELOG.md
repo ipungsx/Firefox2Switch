@@ -2,6 +2,22 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.18]
+
+### Fixed
+- **File picker uploads (`<input type="file">`) & Save As not selecting/attaching picked files**:
+  - **Root cause**: Firefox ESR 153 uses `GtkFileChooserDialog`, whose internal GTK3 `response_cb` handler runs before Firefox's `nsFilePicker::OnResponse`, sees no file selected inside the hidden GTK widget, and calls `g_signal_stop_emission_by_name(dialog, "response")` — silently swallowing `GTK_RESPONSE_ACCEPT` so Firefox never received the chosen file path.
+  - Updated `gx/guest/filepicker.c` (`libgxfilepicker.so`) to disconnect GTK's internal `"response"` handler (matching `data == chooser`/`NULL`) before emitting `"response"`, export `g_signal_stop_emission_by_name` / `g_signal_stop_emission` guards while emitting, and disable overwrite confirmation popups in Save mode.
+  - Set `widget.use-xdg-desktop-portal.file-picker = 0` (skips failing D-Bus portal proxy) and `security.dialog_enable_delay = 0` (prevents `ShouldIgnoreResponse()` from dropping fast responses) in `gx/build-firefox.sh`, and added delivery/cancellation logging in `gx/host_nx.c`.
+- **Crash #1 — 96-thread exhaustion (`StreamTrans #2..#11` / `no thread left (96 of them)` / `MOZ_CRASH(nsThreadPool::PutEvent())`)**:
+  - Patched `libxul.so` in `gx/build-firefox.sh` to cap all `nsThreadPool` instances (including `StreamTrans`, which previously hardcoded `SetThreadLimit(25)` and spawned 10+ threads on heavy loads) to at most **2 active threads** and **1 idle thread**, and shortened idle thread retirement from 60 s to **15 s** (5 s for `StreamTrans`).
+  - Adjusted `host_thread_budget()` soft worker deferral cap in `gx/host_nx.c` to `80/96` (reserving 16 Horizon slots for critical rendering/media/timer threads).
+- **Crash #2 — Shared memory mapping failure (`cannot map shared memory at ... (0xd401)` -> `SharedStringMap` `mMagic` crash)**:
+  - Held `virtmemLock()` across `find_spans()` + `choose_window()` + `virtmemAddReservation()` in `gx/host_nx.c` so Mesa/libnx loading-screen allocations cannot race into guest ASLR spans during boot, and added `svcQueryMemory` conflict diagnostics in `host_shared_map()`.
+  - Added `map_chunk_place()` in `gx/gmem.c` to quarantine any conflicting host range as `PG_HOLE` and retry up to 16 fresh 2 MB-aligned addresses in both `new_chunk()` and `map_shared()`, plus a safe backing-file flush if private fallback is ever needed while another view is active.
+- **Crash #3 — Single-process navigation crash (`nsDocShellLoadState::Serialize` NULL actor dereference at `far 0x28`)**:
+  - Patched `nsDocShellLoadState::Serialize()` in `libxul.so` (`gx/build-firefox.sh`) to skip the remote-`PContent`-only `ContentParent::AddPendingLoadState()` tracking block when running single-process (`MOZ_FORCE_DISABLE_E10S=1`).
+
 ## [v2.0.17]
 
 ### Added

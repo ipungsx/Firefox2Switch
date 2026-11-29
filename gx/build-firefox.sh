@@ -30,45 +30,256 @@ if [ ! -e "$IMAGE" ] || [ "$0" -nt "$IMAGE" ] || [ "$FIREFOX_BIN" -nt "$IMAGE" ]
 	mkdir -p "$ROOT/usr/lib/aarch64-linux-gnu"
 
 	cp -a "$FIREFOX_DIR" "$ROOT/usr/lib/" || exit 1
-	# Enable MOZ_FORCE_DISABLE_E10S=1 in release libxul.so (single-process mode, no fork() on Switch)
+	# Patch release libxul.so for single-process Switch mode (no fork(), 96-thread Horizon limit):
+	#  1. Enable MOZ_FORCE_DISABLE_E10S=1
+	#  2. Skip remote-PContent-only ContentParent::AddPendingLoadState in nsDocShellLoadState::Serialize
+	#  3. Cap all nsThreadPool pools to <=2 threads, <=1 idle thread, 15s idle timeout (StreamTrans: 5s)
 	python3 - "$ROOT/usr/lib/firefox-esr/libxul.so" <<'PY' || exit 1
 import struct, sys
+
 path = sys.argv[1]
 data = bytearray(open(path, "rb").read())
-needle = b"MOZ_FORCE_DISABLE_E10S\x00"
-str_off = data.find(needle)
-assert str_off != -1, "MOZ_FORCE_DISABLE_E10S string not found in libxul.so"
+
 e_phoff = struct.unpack_from("<Q", data, 32)[0]
 e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+segs = []
 text_off = text_va = text_sz = 0
 for idx in range(e_phnum):
     off = e_phoff + idx * e_phentsize
     p_type, p_flags, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", data, off)
-    if p_type == 1 and (p_flags & 1):
-        text_off, text_va, text_sz = p_offset, p_vaddr, p_filesz
-        break
+    if p_type == 1:
+        segs.append((p_offset, p_offset + p_filesz, p_vaddr))
+        if (p_flags & 1) and text_sz == 0:
+            text_off, text_va, text_sz = p_offset, p_vaddr, p_filesz
 assert text_sz > 0
-target_page, target_lo = str_off & ~0xfff, str_off & 0xfff
-count = 0
+
+def off_to_va(foff):
+    for a, b, va in segs:
+        if a <= foff < b:
+            return va + (foff - a)
+    raise ValueError(f"file offset {hex(foff)} outside PT_LOAD")
+
+def va_to_off(va):
+    for a, b, sva in segs:
+        if sva <= va < sva + (b - a):
+            return a + (va - sva)
+    raise ValueError(f"vaddr {hex(va)} outside PT_LOAD")
+
+def rd32(va):
+    return struct.unpack_from("<I", data, va_to_off(va))[0]
+
+def wr32(va, val):
+    struct.pack_into("<I", data, va_to_off(va), val)
+
+def rd64(va):
+    return struct.unpack_from("<Q", data, va_to_off(va))[0]
+
+def decode_adrp(pc, insn):
+    if (insn & 0x9f000000) != 0x90000000:
+        return None
+    rd = insn & 0x1f
+    imm = (((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 0x3)
+    if imm & (1 << 20):
+        imm -= (1 << 21)
+    return rd, (pc & ~0xfff) + (imm << 12)
+
+def decode_bl(pc, insn):
+    if (insn & 0xfc000000) != 0x94000000:
+        return None
+    imm26 = insn & 0x03ffffff
+    if imm26 & (1 << 25):
+        imm26 -= (1 << 26)
+    return pc + (imm26 << 2)
+
+def encode_b(pc, target):
+    diff = (target - pc) >> 2
+    assert -(1 << 25) <= diff < (1 << 25), f"branch out of range: {hex(pc)} -> {hex(target)}"
+    return 0x14000000 | (diff & 0x03ffffff)
+
+# Single pass over .text to resolve adrp+add references to all target strings
+def find_str_va(needle, backtrack_nul=False):
+    pos = data.find(needle)
+    assert pos != -1, f"string not found in libxul.so: {needle!r}"
+    if backtrack_nul:
+        pos = data.rfind(b"\x00", max(0, pos - 256), pos) + 1
+    return off_to_va(pos)
+
+str_e10s = find_str_va(b"MOZ_FORCE_DISABLE_E10S\x00")
+str_docshell = find_str_va(b"nsDocShellLoadState must be sent over PContent", backtrack_nul=True)
+str_streamtrans = find_str_va(b"StreamTrans\x00")
+
+targets_by_page = {}
+for name, tva in [("e10s", str_e10s), ("docshell", str_docshell), ("streamtrans", str_streamtrans)]:
+    targets_by_page.setdefault(tva & ~0xfff, []).append((name, tva & 0xfff))
+refs = {"e10s": [], "docshell": [], "streamtrans": []}
+
 for i in range(0, text_sz - 16, 4):
     insn = struct.unpack_from("<I", data, text_off + i)[0]
-    if (insn & 0x9f000000) == 0x90000000:
-        rd = insn & 0x1f
-        imm = (((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 0x3)
-        if imm & (1 << 20): imm -= (1 << 21)
-        pc = text_va + i
-        if ((pc & ~0xfff) + (imm << 12)) == target_page:
-            n2 = struct.unpack_from("<I", data, text_off + i + 4)[0]
-            if (n2 & 0xffc00000) == 0x91000000 and ((n2 >> 5) & 0x1f) == rd and ((n2 >> 10) & 0xfff) == target_lo:
-                # Replace preceding `ldrb w8, [x8]` (0x39400108) with `mov w8, #1` (0x52800028)
-                for back in range(1, 7):
-                    pos = text_off + i - back * 4
-                    if struct.unpack_from("<I", data, pos)[0] == 0x39400108:
-                        struct.pack_into("<I", data, pos, 0x52800028)
-                        print(f"Patched libxul.so ldrb->mov w8,#1 at vaddr {hex(pc - back * 4)}")
-                        count += 1
-                        break
-assert count >= 1, "Failed to locate MOZ_FORCE_DISABLE_E10S gate in libxul.so"
+    if (insn & 0x9f000000) != 0x90000000:
+        continue
+    pc = text_va + i
+    imm = (((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 0x3)
+    if imm & (1 << 20):
+        imm -= (1 << 21)
+    page = (pc & ~0xfff) + (imm << 12)
+    cand = targets_by_page.get(page)
+    if not cand:
+        continue
+    rd = insn & 0x1f
+    for delta in (4, 8, 12):
+        n2 = struct.unpack_from("<I", data, text_off + i + delta)[0]
+        if (n2 & 0xffc00000) == 0x91000000 and ((n2 >> 5) & 0x1f) == rd:
+            lo = (n2 >> 10) & 0xfff
+            for name, tlo in cand:
+                if lo == tlo:
+                    refs[name].append(pc)
+
+# --- Patch 1: MOZ_FORCE_DISABLE_E10S=1 ---
+e10s_count = 0
+for pc in refs["e10s"]:
+    for back in range(1, 7):
+        site = pc - back * 4
+        if rd32(site) == 0x39400108:  # ldrb w8, [x8]
+            wr32(site, 0x52800028)    # mov w8, #1
+            print(f"Patched libxul.so MOZ_FORCE_DISABLE_E10S ldrb->mov w8,#1 at {hex(site)}")
+            e10s_count += 1
+            break
+assert e10s_count >= 1, "Failed to locate MOZ_FORCE_DISABLE_E10S gate in libxul.so"
+
+# --- Patch 2: nsDocShellLoadState::Serialize single-process PContent crash ---
+assert len(refs["docshell"]) >= 1, "Failed to locate nsDocShellLoadState PContent assert ref"
+ds_count = 0
+for pc in refs["docshell"]:
+    for back in range(1, 40):
+        site = pc - back * 4
+        insn = rd32(site)
+        # tbz w0, #0, epilogue followed closely by ldr x0, [x8, #40] (0xf9401500) and cbz x0, abort
+        if (insn & 0xfff8001f) == 0x36000000:
+            if rd32(site + 8) == 0xf9401500 and (rd32(site + 12) & 0xff00001f) == 0xb4000000:
+                imm14 = (insn >> 5) & 0x3fff
+                if imm14 & (1 << 13):
+                    imm14 -= (1 << 14)
+                epilogue = site + (imm14 << 2)
+                wr32(site, encode_b(site, epilogue))
+                print(f"Patched libxul.so nsDocShellLoadState::Serialize tbz->b {hex(epilogue)} at {hex(site)}")
+                ds_count += 1
+                break
+assert ds_count == 1, f"Expected 1 nsDocShellLoadState patch, got {ds_count}"
+
+# --- Patch 3: nsThreadPool thread limits (<=2 threads, <=1 idle, 15s idle max; StreamTrans 5s) ---
+assert len(refs["streamtrans"]) == 1, f"Expected 1 StreamTrans ref, got {len(refs['streamtrans'])}"
+st_pc = refs["streamtrans"][0]
+
+# 3d: StreamTrans idle max timeout 30000ms -> 5000ms
+st_timeout_patched = False
+for fwd in range(1, 36):
+    site = st_pc + fwd * 4
+    if rd32(site) == 0x528ea601:  # mov w1, #30000
+        wr32(site, 0x52827101)    # mov w1, #5000
+        print(f"Patched libxul.so StreamTrans idle timeout 30000->5000ms at {hex(site)}")
+        st_timeout_patched = True
+        break
+assert st_timeout_patched, "Failed to locate StreamTrans 30000ms timeout"
+
+# Locate nsThreadPool::nsThreadPool via `bl <ctor>` right before StreamTrans ref
+ctor_va = None
+for back in range(1, 14):
+    tgt = decode_bl(st_pc - back * 4, rd32(st_pc - back * 4))
+    if tgt is not None:
+        ctor_va = tgt
+        break
+assert ctor_va is not None, "Failed to locate nsThreadPool::nsThreadPool"
+
+# Locate nsThreadPool vtable (+0x100) from ctor prologue
+vt_base = None
+vt_va = None
+for k in range(0, 12):
+    a = ctor_va + k * 4
+    dec = decode_adrp(a, rd32(a))
+    if dec and dec[0] == 8:
+        n2 = rd32(a + 4)
+        if (n2 & 0xffc003ff) == 0x91000108:  # add x8, x8, #imm12
+            vt_base = dec[1] + ((n2 >> 10) & 0xfff)
+            # Check for add x8, x8, #0x100 (0x91040108)
+            for m in range(2, 6):
+                if rd32(a + m * 4) == 0x91040108:
+                    vt_va = vt_base + 0x100
+                    break
+            break
+assert vt_va is not None, "Failed to locate nsThreadPool vtable"
+
+# 3a: nsThreadPool::nsThreadPool default timeout 60000->15000ms and default mThreadLimit 4->2
+ctor_timeout = ctor_limit = False
+for k in range(0, 80):
+    a = ctor_va + k * 4
+    ins = rd32(a)
+    if ins == 0xf2e81da8:  # movk x8, #0x40ed, lsl #48 (60000.0 ms)
+        wr32(a, 0xf2e819a8)  # movk x8, #0x40cd, lsl #48 (15000.0 ms)
+        print(f"Patched libxul.so nsThreadPool default idle timeout 60000->15000ms at {hex(a)}")
+        ctor_timeout = True
+    elif ins == 0xc8dffe80 and not ctor_limit:  # ldar x0, [x20] (MOZ_LOG tail)
+        for m in range(3, 10):
+            if rd32(a + m * 4) == 0xa9414ff4:  # ldp x20, x19, [sp, #16]
+                wr32(a, 0x52800048)       # mov w8, #2
+                wr32(a + 4, 0xb9009a68)   # str w8, [x19, #152] (mThreadLimit = 2)
+                wr32(a + 8, encode_b(a + 8, a + m * 4))
+                print(f"Patched libxul.so nsThreadPool default mThreadLimit 4->2 at {hex(a)}")
+                ctor_limit = True
+                break
+assert ctor_timeout and ctor_limit, f"nsThreadPool ctor patch incomplete ({ctor_timeout}, {ctor_limit})"
+
+# 3b: nsThreadPool::SetThreadLimit (vtable +120) clamp w20 <= 2
+stl_thunk = rd64(vt_va + 120)
+stl_impl = None
+for k in range(0, 6):
+    tgt = decode_bl(stl_thunk + k * 4, rd32(stl_thunk + k * 4))
+    if tgt is not None:
+        stl_impl = tgt
+        break
+assert stl_impl is not None, "Failed to locate SetThreadLimit impl"
+stl_patched = False
+for k in range(0, 20):
+    a = stl_impl + k * 4
+    dec = decode_adrp(a, rd32(a))
+    if dec and dec[0] == 21 and rd32(a + 8) == 0xc8dffea0:  # adrp x21; add x21; ldar x0, [x21]
+        for m in range(4, 12):
+            if rd32(a + m * 4) == 0xb9409e68 and rd32(a + (m + 1) * 4) == 0xb9009a74:
+                wr32(a, 0x71000a9f)       # cmp w20, #2
+                wr32(a + 4, 0x52800048)   # mov w8, #2
+                wr32(a + 8, 0x1a948114)   # csel w20, w8, w20, hi
+                wr32(a + 12, encode_b(a + 12, a + m * 4))
+                print(f"Patched libxul.so nsThreadPool::SetThreadLimit clamp<=2 at {hex(a)}")
+                stl_patched = True
+                break
+        break
+assert stl_patched, "Failed to patch nsThreadPool::SetThreadLimit"
+
+# 3c: nsThreadPool::SetIdleThreadLimit (vtable +136) clamp w20 <= 1
+sitl_thunk = rd64(vt_va + 136)
+sitl_impl = None
+for k in range(0, 6):
+    tgt = decode_bl(sitl_thunk + k * 4, rd32(sitl_thunk + k * 4))
+    if tgt is not None:
+        sitl_impl = tgt
+        break
+assert sitl_impl is not None, "Failed to locate SetIdleThreadLimit impl"
+sitl_patched = False
+for k in range(0, 20):
+    a = sitl_impl + k * 4
+    dec = decode_adrp(a, rd32(a))
+    if dec and dec[0] == 21 and rd32(a + 8) == 0xc8dffea0:  # adrp x21; add x21; ldar x0, [x21]
+        for m in range(4, 12):
+            if rd32(a + m * 4) == 0xaa1303f5:  # mov x21, x19
+                wr32(a, 0x7100069f)       # cmp w20, #1
+                wr32(a + 4, 0x52800028)   # mov w8, #1
+                wr32(a + 8, 0x1a948114)   # csel w20, w8, w20, hi
+                wr32(a + 12, encode_b(a + 12, a + m * 4))
+                print(f"Patched libxul.so nsThreadPool::SetIdleThreadLimit clamp<=1 at {hex(a)}")
+                sitl_patched = True
+                break
+        break
+assert sitl_patched, "Failed to patch nsThreadPool::SetIdleThreadLimit"
+
 open(path, "wb").write(data)
 PY
 	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref" "$ROOT/etc/firefox-esr"
@@ -141,8 +352,10 @@ pref("media.gmp-gmpopenh264.enabled", false);
 pref("media.gmp-widevinecdm.enabled", false);
 pref("media.gmp.decoder.enabled", false);
 pref("accessibility.force_disabled", 1);
-// Route <input type="file"> through lightweight GtkFileChooserNative intercepted by libgxfilepicker.so
-pref("widget.use-xdg-desktop-portal.file-picker", 1);
+// Route <input type="file"> directly to GtkFileChooserDialog intercepted by libgxfilepicker.so
+// (skips failing D-Bus xdg-desktop-portal proxy; zero dialog delay prevents ShouldIgnoreResponse drops)
+pref("widget.use-xdg-desktop-portal.file-picker", 0);
+pref("security.dialog_enable_delay", 0);
 pref("browser.download.useDownloadDir", true);
 pref("browser.download.folderList", 1);
 // Use RAM cache instead of SD card disk cache (eliminates Cache2 & BgIOThreadPool threads)
