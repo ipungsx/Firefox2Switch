@@ -2,6 +2,15 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.19]
+
+### Fixed
+- **Popup buttons & upper-layer menus clicking through to the backmost page (`main_surface`)**:
+  - **Root cause**: Firefox on GTK3/Wayland renders popup contents (hamburger menu, bookmarks, `<select>` dropdowns, right-click menus, extension/permission panels, and secondary `window.open()` dialogs) on a child `MozContainerWayland` `wl_subsurface` marked click-through via `wl_surface.set_input_region(empty)`, while the owning `xdg_popup` (or GDK `wl_subsurface` popup) has no buffer or only a 1×1 dummy buffer. Because `gx/wl.c` ignored `wl_region` / `set_input_region`, discarded `xdg_positioner` and `xdg_surface.set_window_geometry` dimensions, and skipped all `wl_subsurface` entries (`p->xdg == 0`), clicks inside visible popups missed every popup and fell straight through to `main_surface`.
+  - Implemented `wl_region` (`add`/`subtract`) and double-buffered `wl_surface.set_input_region` in `gx/wl.c`, plus `wp_viewport.set_destination`, `xdg_positioner` size & `xdg_surface.set_window_geometry` storage with child subsurface offset propagation.
+  - Replaced scattered hit-testing with a unified top-down `surface_hit()` over a Z-order-compacted `popups[]` stack (raised from 8 to 32 slots): click-through `MozContainerWayland` subsurfaces route hits cleanly to their owning `xdg_popup`, GDK `wl_subsurface` popup, visible secondary `xdg_toplevel`, or `main_surface` in exact owner-local coordinates.
+  - Added `xdg_popup.grab` dismissal (`xdg_popup.popup_done` on button-down outside grabbed popups), implicit pointer button grab (so a popup opening under the cursor during button-down does not receive a stray button-up), and keyboard focus tracking for visible secondary `xdg_toplevel` windows (ignoring unrendered hidden windows).
+
 ## [v2.0.18]
 
 ### Fixed
