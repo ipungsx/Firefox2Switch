@@ -5401,6 +5401,7 @@ static const char *experiment = "";   /* -x<letters>: b no kernel priority, h th
 static int command_count;
 static char *guest_argv[MAX_ARGS + 1];
 static int guest_argc;
+static char relaunch_cmd[4096];
 
 static void read_commands(void)
 {
@@ -5412,8 +5413,10 @@ static void read_commands(void)
 	if (f) {
 		if (fgets(line, sizeof(line), f)) {
 			line[strcspn(line, "\r\n")] = 0;
-			if (line[0])
+			if (line[0]) {
 				strcpy(commands[command_count++], line);
+				snprintf(relaunch_cmd, sizeof(relaunch_cmd), "%s", line);
+			}
 		}
 		fclose(f);
 		remove(GX_DIR "/launch.txt");
@@ -6509,6 +6512,26 @@ int main(int argc, char **argv)
 	}
 	if (profile_image.file && mutexTryLock(&profile_image.lock))
 		fclose(profile_image.file);
+	/* If Firefox exited cleanly before drawing any frame (e.g. LaunchChild()
+	 * profile migration restart after an update, where fork() is unavailable),
+	 * re-write launch.txt once so the launcher immediately resumes Firefox. */
+	{
+		int was_restarted = (remove(GX_DIR "/.restarted") == 0);
+
+		if (wayland && finished && !crashed && !__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST) &&
+		    !sw_has_frame && window_surface == EGL_NO_SURFACE && relaunch_cmd[0] && !was_restarted) {
+			FILE *rf = fopen(GX_DIR "/launch.txt", "w");
+			FILE *mf = fopen(GX_DIR "/.restarted", "w");
+
+			if (rf) {
+				fprintf(rf, "%s\n", relaunch_cmd);
+				fclose(rf);
+			}
+			if (mf)
+				fclose(mf);
+			to_launcher = 1;
+		}
+	}
 	/* Back to the launcher: the program started again, as its title does
 	 * it (no --browser, no launch.txt: the launcher). Only a title can; from
 	 * the album, Quit. Not on the Switch 2, where the title is the game the

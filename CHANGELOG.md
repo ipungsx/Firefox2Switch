@@ -2,6 +2,13 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.22]
+
+### Fixed
+- **Firefox returning to the launcher after an update (`clone(0x1200011)` + `exited with code 0` before first frame)**:
+  - **Root cause**: After upgrading `firefox-full.ext4`, Firefox's `LaunchChild()` updates `compatibility.ini`, calls `fork()` (`clone(0x1200011)` -> `-ENOSYS`) to restart itself, and exits with code `0`. Because `launch.txt` was already deleted at startup, restarting returned to the launcher instead of completing Firefox's self-restart.
+  - Saved the original `launch.txt` command line in `gx/host_nx.c` and automatically re-wrote `launch.txt` once (guarded by `.restarted` to prevent loops) when Firefox exits cleanly before rendering its first frame, so the launcher immediately relaunches Firefox with the migrated profile.
+
 ## [v2.0.21]
 
 ### Added
