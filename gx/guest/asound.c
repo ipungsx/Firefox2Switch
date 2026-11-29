@@ -26,15 +26,25 @@ void gx_audio_stream_drop(long id);
 void gx_audio_stream_close(long id);
 
 #define FORMAT_S16_LE 2
+#define FORMAT_FLOAT_LE 14
 #define STATE_PREPARED 2
 #define STATE_RUNNING 3
 
 struct pcm {
-	int configured, running;
+	int configured, running, format;
 	unsigned channels;      /* the program's; the host gets two */
 	long id, rate, buffer, period;
 	int pfd[2];
 };
+
+static int16_t float_to_s16(float v)
+{
+	if (v >= 1.0f)
+		return 32767;
+	if (v <= -1.0f)
+		return -32768;
+	return (int16_t)(v * 32767.0f);
+}
 
 int snd_pcm_open(struct pcm **pcm, const char *name, int stream, int mode)
 {
@@ -51,12 +61,14 @@ int snd_pcm_open(struct pcm **pcm, const char *name, int stream, int mode)
 	if (!p)
 		return -ENOMEM;
 	p->id = -1;
+	p->format = FORMAT_S16_LE;
 	p->rate = 48000;
 	p->channels = 2;
 	p->buffer = 4096;
 	p->period = 1024;
 	p->pfd[0] = p->pfd[1] = -1;
-	pipe(p->pfd);
+	if (pipe(p->pfd) < 0)
+		p->pfd[0] = p->pfd[1] = -1;
 	*pcm = p;
 	return 0;
 }
@@ -82,8 +94,9 @@ int snd_pcm_set_params(struct pcm *pcm, int format, int access, unsigned channel
 	 * does for a mono file: a Discord voice message) or more: refused,
 	 * Chromium played it to nothing, as if it were heard. Mono is played
 	 * on both sides; of more, the first two (front left and right). */
-	if (format != FORMAT_S16_LE || channels < 1 || channels > 8)
+	if ((format != FORMAT_S16_LE && format != FORMAT_FLOAT_LE) || channels < 1 || channels > 8)
 		return -EINVAL;
+	pcm->format = format;
 	pcm->channels = channels;
 	if (!pcm->configured && (pcm->id = gx_audio_stream_open(rate, 2)) < 0)
 		return -EBUSY;
@@ -105,14 +118,17 @@ int snd_pcm_get_params(struct pcm *pcm, unsigned long *buffer_size, unsigned lon
 
 long snd_pcm_avail_update(struct pcm *pcm)
 {
-	long room = pcm->buffer - gx_audio_stream_queued(pcm->id);
+	long room;
 
+	if (!pcm->configured)
+		return pcm->buffer;
+	room = pcm->buffer - gx_audio_stream_queued(pcm->id);
 	return room < 0 ? 0 : room;
 }
 
 int snd_pcm_delay(struct pcm *pcm, long *delay)
 {
-	*delay = gx_audio_stream_queued(pcm->id);
+	*delay = pcm->configured ? gx_audio_stream_queued(pcm->id) : 0;
 	return 0;
 }
 
@@ -126,7 +142,19 @@ long snd_pcm_writei(struct pcm *pcm, const void *frames, unsigned long count)
 		count = room;
 	if (!count)
 		return -EAGAIN;
-	if (pcm->channels == 2) {
+	if (pcm->format == FORMAT_FLOAT_LE) {
+		const float *in = frames;
+		int16_t stereo[1024 * 2];
+		unsigned long piece = count > 1024 ? 1024 : count;
+
+		for (unsigned long i = 0; i < piece; i++) {
+			const float *f = in + i * pcm->channels;
+
+			stereo[i * 2] = float_to_s16(f[0]);
+			stereo[i * 2 + 1] = float_to_s16(pcm->channels == 1 ? f[0] : f[1]);
+		}
+		done = gx_audio_stream_write(pcm->id, stereo, piece);
+	} else if (pcm->channels == 2) {
 		done = gx_audio_stream_write(pcm->id, frames, count);
 	} else {
 		/* In pieces, made two channels. */
@@ -208,7 +236,11 @@ const char *snd_pcm_name(struct pcm *pcm)
 
 long snd_pcm_format_size(int format, unsigned long samples)
 {
-	return format == FORMAT_S16_LE ? (long)samples * 2 : -EINVAL;
+	if (format == FORMAT_S16_LE)
+		return (long)samples * 2;
+	if (format == FORMAT_FLOAT_LE)
+		return (long)samples * 4;
+	return -EINVAL;
 }
 
 const char *snd_strerror(int err)
@@ -349,7 +381,8 @@ int snd_pcm_pause(struct pcm *pcm, int enable)
 
 long snd_pcm_frames_to_bytes(struct pcm *pcm, long frames)
 {
-	return frames * (long)(pcm->channels ? pcm->channels : 2) * 2;
+	long bps = pcm->format == FORMAT_FLOAT_LE ? 4 : 2;
+	return frames * (long)(pcm->channels ? pcm->channels : 2) * bps;
 }
 
 unsigned long snd_pcm_hw_params_sizeof(void)
@@ -412,9 +445,10 @@ int snd_pcm_poll_descriptors(struct pcm *pcm, struct pollfd *pfds, unsigned int 
 int snd_pcm_poll_descriptors_revents(struct pcm *pcm, struct pollfd *pfds, unsigned int nfds,
 				     unsigned short *revents)
 {
-	(void)pcm;
 	(void)pfds;
 	(void)nfds;
+	if (pcm->configured && snd_pcm_avail_update(pcm) < pcm->period)
+		usleep(5000);
 	if (revents)
 		*revents = POLLOUT;
 	return 0;

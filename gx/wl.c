@@ -467,10 +467,13 @@ void wl_surface_size(uint32_t surface, int width, int height)
 	}
 }
 
+static void pointer_frame(void);
+
 static void popup_gone(struct popup *p)
 {
 	if (pointer_id && pointer_inside && pointer_surface == p->surface) {
 		event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
+		pointer_frame();
 		pointer_inside = 0;
 		pointer_surface = 0;
 		pointer_dx = pointer_dy = 0;
@@ -877,6 +880,8 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			if (id == pointer_id) {
 				pointer_id = seat_first(pointer_ids);
 				pointer_inside = 0;
+				pointer_surface = 0;
+				pointer_dx = pointer_dy = 0;
 			}
 			if (id == keyboard_id) {
 				keyboard_id = seat_first(keyboard_ids);
@@ -1106,8 +1111,11 @@ static void press_key(uint32_t key, int shift, uint32_t ms)
 	}
 }
 
-/* Ensure the pointer is entered on whichever surface (topmost popup or
- * main_surface) lies under (pointer_x, pointer_y), using surface-local coords. */
+/* Ensure the pointer is entered on whichever interactive surface (topmost
+ * xdg_popup or main_surface) lies under (pointer_x, pointer_y), using
+ * surface-local coords. Skip wl_subsurface entries (p->xdg == 0) such as
+ * Firefox's fullscreen MozContainerWayland rendering subsurface, which sets
+ * an empty input region so GTK3's main_surface receives all pointer events. */
 static int pointer_enter(void)
 {
 	uint32_t surf = main_surface;
@@ -1118,7 +1126,7 @@ static int pointer_enter(void)
 	for (int i = 0; i < MAX_POPUPS; i++) {
 		const struct popup *p = &popups[i];
 
-		if (p->id && p->width > 0 && pointer_x >= p->x && pointer_x < p->x + p->width &&
+		if (p->id && p->xdg && p->width > 0 && pointer_x >= p->x && pointer_x < p->x + p->width &&
 		    pointer_y >= p->y && pointer_y < p->y + p->height) {
 			surf = p->surface;
 			dx = p->x;
@@ -1128,8 +1136,10 @@ static int pointer_enter(void)
 	pointer_dx = dx;
 	pointer_dy = dy;
 	if (!pointer_inside || pointer_surface != surf) {
-		if (pointer_inside && pointer_surface)
+		if (pointer_inside && pointer_surface) {
 			event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
+			pointer_frame();
+		}
 		pointer_inside = 1;
 		pointer_surface = surf;
 		event(pointer_id, 0, "uuff", serial++, surf, pointer_x - dx, pointer_y - dy);
@@ -1213,8 +1223,8 @@ static int touch_is_mouse;
 static int popup_at(int x, int y)
 {
 	for (int i = 0; i < MAX_POPUPS; i++)
-		if (popups[i].id && popups[i].width > 0 && x >= popups[i].x && x < popups[i].x + popups[i].width &&
-		    y >= popups[i].y && y < popups[i].y + popups[i].height)
+		if (popups[i].id && popups[i].xdg && popups[i].width > 0 && x >= popups[i].x &&
+		    x < popups[i].x + popups[i].width && y >= popups[i].y && y < popups[i].y + popups[i].height)
 			return 1;
 	return 0;
 }
@@ -1351,7 +1361,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		for (int i = 0; i < MAX_POPUPS; i++) {
 			const struct popup *p = &popups[i];
 
-			if (p->id && p->width > 0 && in->x >= p->x && in->x < p->x + p->width &&
+			if (p->id && p->xdg && p->width > 0 && in->x >= p->x && in->x < p->x + p->width &&
 			    in->y >= p->y && in->y < p->y + p->height) {
 				touch_surface[f] = p->surface;
 				touch_dx[f] = p->x;

@@ -2,6 +2,16 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.16]
+
+### Fixed
+- **Broken `A` button and touch clicks across the entire window (regression in `v2.0.15`)**:
+  - `pointer_enter()`, `popup_at()`, and `CDP_TOUCH_DOWN` in `gx/wl.c` previously matched any entry in `popups[]`, including `wl_subsurface` (`p->xdg == 0`) such as Firefox's fullscreen `MozContainerWayland` rendering subsurface. Because GTK3 ignores `wl_pointer.enter` on non-`GdkWindow` subsurfaces (or crashes dereferencing non-`GObject` user data), all `A` clicks and touch taps were dropped.
+  - Restricted popup input hit-testing to real `xdg_popup` surfaces (`p->xdg != 0`) and flushed `wl_pointer.frame` between `leave` and `enter` transitions so both main-window clicks and Firefox popup menus work cleanly.
+- **ALSA `cubeb_alsa` float32 audio & CPU spin**:
+  - Added `SND_PCM_FORMAT_FLOAT_LE` (float32 -> int16 stereo) conversion in `gx/guest/asound.c` so Firefox's default float audio graph plays sound without `-EINVAL`.
+  - Paced `snd_pcm_poll_descriptors_revents()` when the audio ring buffer is full to prevent 100% CPU busy-spinning on the pollable pipe.
+
 ## [v2.0.15]
 
 ### Fixed
