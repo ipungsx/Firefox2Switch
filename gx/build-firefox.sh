@@ -121,11 +121,14 @@ pref("dom.indexedDB.enabled", false);
 pref("dom.push.enabled", false);
 pref("media.peerconnection.enabled", false);
 pref("media.gmp-provider.enabled", false);
+pref("media.eme.enabled", false);
+pref("media.gmp-gmpopenh264.enabled", false);
+pref("media.gmp-widevinecdm.enabled", false);
+pref("media.gmp.decoder.enabled", false);
 pref("accessibility.force_disabled", 1);
 // Use RAM cache instead of SD card disk cache (eliminates Cache2 & BgIOThreadPool threads)
 pref("browser.cache.disk.enable", false);
 pref("browser.cache.memory.enable", true);
-pref("browser.cache.memory.capacity", 131072);
 // Disable popups/tooltips/autocomplete dropdowns (each Wayland popup spawns 4 WebRender threads)
 pref("browser.urlbar.maxRichResults", 0);
 pref("browser.urlbar.suggest.history", false);
@@ -134,17 +137,28 @@ pref("browser.urlbar.suggest.openpage", false);
 pref("browser.urlbar.suggest.searches", false);
 pref("browser.urlbar.suggest.topsites", false);
 pref("browser.urlbar.suggest.engines", false);
+pref("browser.urlbar.showSearchSuggestionsFirst", false);
+pref("browser.urlbar.quicksuggest.enabled", false);
+pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
+pref("browser.urlbar.suggest.quicksuggest.nonsponsored", false);
+pref("browser.search.suggest.enabled", false);
+pref("dom.popup_maximum", 1);
+pref("browser.tabs.warnOnClose", false);
 pref("browser.formfill.enable", false);
 pref("browser.chrome.toolbar_tips", false);
 pref("browser.tabs.hoverPreview.enabled", false);
 pref("browser.tabs.hoverPreview.showThumbnails", false);
 pref("ui.tooltipDelay", 999999);
 // Disable SafeBrowsing, tracking lists, prefetching, HTTP/3, and Glean telemetry threads
+pref("browser.safebrowsing.enabled", false);
 pref("browser.safebrowsing.malware.enabled", false);
 pref("browser.safebrowsing.phishing.enabled", false);
 pref("browser.safebrowsing.downloads.enabled", false);
 pref("browser.safebrowsing.blockedURIs.enabled", false);
 pref("browser.safebrowsing.downloads.remote.enabled", false);
+pref("browser.safebrowsing.provider.google.updateURL", "");
+pref("browser.safebrowsing.provider.google4.updateURL", "");
+pref("browser.safebrowsing.provider.mozilla.updateURL", "");
 pref("privacy.trackingprotection.enabled", false);
 pref("privacy.trackingprotection.socialtracking.enabled", false);
 pref("network.dns.disablePrefetch", true);
@@ -169,6 +183,7 @@ pref("dom.workers.maxPerDomain.chrome", 1);
 pref("javascript.options.helper_thread_count", 1);
 pref("media.av1.enabled", false);
 pref("media.hardware-video-decoding.enabled", false);
+pref("gfx.canvas.accelerated", false);
 pref("browser.cache.memory.capacity", 65536);
 pref("image.mem.decode_bytes_at_a_time", 65536);
 pref("image.mem.discardable", true);
@@ -199,12 +214,29 @@ pref("toolkit.telemetry.newProfilePing.enabled", false);
 pref("toolkit.telemetry.reportingpolicy.firstRun", false);
 pref("toolkit.telemetry.shutdownPingSender.enabled", false);
 pref("toolkit.telemetry.updatePing.enabled", false);
+pref("toolkit.telemetry.pioneer-new-studies-available", false);
+pref("app.shield.optoutstudies.enabled", false);
+pref("browser.ping-centre.telemetry", false);
+pref("browser.newtabpage.activity-stream.feeds.telemetry", false);
+pref("browser.newtabpage.activity-stream.telemetry", false);
+pref("browser.newtabpage.activity-stream.feeds.topsites", false);
+pref("browser.newtabpage.activity-stream.feeds.section.topstories", false);
+pref("browser.newtabpage.activity-stream.showSponsored", false);
+pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);
+pref("identity.fxaccounts.enabled", false);
+pref("browser.search.update", false);
+pref("browser.translations.enable", false);
+pref("browser.ml.enable", false);
+pref("browser.ml.chat.enabled", false);
+pref("browser.ml.linkPreview.enabled", false);
+pref("extensions.ml.enabled", false);
+pref("network.http.rcwn.enabled", false);
 // Use Firefox for Android Mobile User-Agent so YouTube/Google serve lightweight mobile layouts
 pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) Gecko/153.0 Firefox/153.0");
 pref("ui.systemUsesDarkTheme", 1);
 EOF
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"
-	mkdir -p "$ROOT/usr/share/firefox-esr/browser/defaults/preferences" "$ROOT/usr/share/firefox-esr/distribution"
+	mkdir -p "$ROOT/usr/share/firefox-esr/browser/defaults/preferences" "$ROOT/usr/share/firefox-esr/distribution" "$ROOT/etc/firefox/policies"
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/usr/share/firefox-esr/browser/defaults/preferences/firefox2switch.js"
 	cat >"$ROOT/usr/share/firefox-esr/distribution/policies.json" <<'EOF'
 {
@@ -224,6 +256,7 @@ EOF
   }
 }
 EOF
+	cp "$ROOT/usr/share/firefox-esr/distribution/policies.json" "$ROOT/etc/firefox/policies/policies.json"
 
 	# Collect every shared library needed by firefox-esr and its internal .so modules
 	echo "== collecting arm64 shared libraries"
