@@ -528,7 +528,8 @@ static void commit(uint32_t id)
 
 	if (surface->toplevel && !surface->configured) {
 		surface->configured = 1;
-		main_surface = id;
+		if (!main_surface)
+			main_surface = id;
 		configure_window(surface);
 		if (output_id)
 			event(id, 0, "u", output_id);    /* wl_surface.enter */

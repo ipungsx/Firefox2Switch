@@ -302,6 +302,7 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 		    strncmp(self->name, "IndexedDB IO", 12) == 0 ||
 		    strncmp(self->name, "SSL Cert", 8) == 0 ||
 		    strncmp(self->name, "MediaPDe", 8) == 0 ||
+		    strncmp(self->name, "ImgDecoder", 10) == 0 ||
 		    strncmp(self->name, "pool-", 5) == 0) {
 			pool_caller = 1;
 		} else if (strncmp(self->name, "MediaSu", 7) == 0 &&
@@ -311,8 +312,7 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 		} else if (strncmp(self->name, "Socket Thread", 13) == 0 &&
 			   has_live_thread_prefix("DNS Resolver", 12) &&
 			   has_live_thread_prefix("SSL Cert", 8) &&
-			   has_live_thread_prefix("StreamTrans", 11) &&
-			   has_live_thread_prefix("BgIOThr", 7)) {
+			   has_live_thread_prefix("StreamTrans", 11)) {
 			pool_caller = 1;
 		}
 	}

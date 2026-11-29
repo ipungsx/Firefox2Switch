@@ -208,69 +208,177 @@ static void nx_mutex_unlock(struct lkl_mutex *mx)
 
 /* ---------- threads ---------- */
 
+void gx_forget_thread(Handle handle) __attribute__((weak));
+
+struct nx_kthread {
+	Thread thread;            /* MUST stay first: host_nx.c casts lkl_thread_t to Thread* */
+	void (*fn)(void *);
+	void *arg;
+	int detached;
+	int queued;
+	struct nx_kthread *next;
+};
+
+#define NX_MAX_KTHREADS 128
+static Mutex nx_kthread_lock;
+static struct nx_kthread *nx_live[NX_MAX_KTHREADS];
+static struct nx_kthread *nx_ended;
+
+void nx_bury_threads(void)
+{
+	struct nx_kthread *list;
+
+	mutexLock(&nx_kthread_lock);
+	list = nx_ended;
+	nx_ended = NULL;
+	mutexUnlock(&nx_kthread_lock);
+	while (list) {
+		struct nx_kthread *next = list->next;
+
+		threadWaitForExit(&list->thread);
+		if (gx_forget_thread)
+			gx_forget_thread(list->thread.handle);
+		threadClose(&list->thread);
+		free(list);
+		list = next;
+	}
+}
+
+static struct nx_kthread *nx_find_self_locked(void)
+{
+	Thread *self = threadGetSelf();
+
+	if (!self)
+		return NULL;
+	for (int i = 0; i < NX_MAX_KTHREADS; i++)
+		if (nx_live[i] && &nx_live[i]->thread == self)
+			return nx_live[i];
+	return NULL;
+}
+
+static void nx_queue_detached_self(void)
+{
+	mutexLock(&nx_kthread_lock);
+	for (int i = 0; i < NX_MAX_KTHREADS; i++) {
+		struct nx_kthread *k = nx_live[i];
+		if (k && &k->thread == threadGetSelf()) {
+			if (k->detached && !k->queued) {
+				nx_live[i] = NULL;
+				k->queued = 1;
+				k->next = nx_ended;
+				nx_ended = k;
+			}
+			break;
+		}
+	}
+	mutexUnlock(&nx_kthread_lock);
+}
+
+static void nx_kthread_entry(void *arg)
+{
+	struct nx_kthread *k = arg;
+
+	k->fn(k->arg);
+	nx_queue_detached_self();
+}
+
 static lkl_thread_t nx_thread_create(void (*f)(void *), void *arg)
 {
-	Thread *t = malloc(sizeof(*t));
+	struct nx_kthread *k = calloc(1, sizeof(*k));
 	Result rc;
+	int slot = -1;
 
 	COUNT(5);
-	if (!t)
+	if (!k)
 		return 0;
-	rc = threadCreate(t, f, arg, NULL, NX_THREAD_STACK, NX_THREAD_PRIO,
+	nx_bury_threads();
+	k->fn = f;
+	k->arg = arg;
+	rc = threadCreate(&k->thread, nx_kthread_entry, k, NULL, NX_THREAD_STACK, NX_THREAD_PRIO,
 			  NX_THREAD_CORE);
 	/* gx: Horizon's 96 threads for the process may all be taken (a
 	 * browser of many tabs): a kernel thread refused so failed its
 	 * creation, whose way back then crashed (nx_thread_join()). One is
 	 * waited for, a while, as for the guest's (host_nx.c, start_thread()). */
-	for (int tries = 0; rc == 0x10801 /* LimitReached */ && tries < 100; tries++) {
+	for (int tries = 0; rc == 0x10801 /* LimitReached */ && tries < 50; tries++) {
 		svcSleepThread(100000000ULL);
-		rc = threadCreate(t, f, arg, NULL, NX_THREAD_STACK, NX_THREAD_PRIO,
+		nx_bury_threads();
+		rc = threadCreate(&k->thread, nx_kthread_entry, k, NULL, NX_THREAD_STACK, NX_THREAD_PRIO,
 				  NX_THREAD_CORE);
 	}
 	if (R_FAILED(rc)) {
 		oplog("thread_create FAIL rc", (void *)(uintptr_t)rc);
-		free(t);
+		free(k);
 		return 0;
 	}
-	rc = threadStart(t);
+	mutexLock(&nx_kthread_lock);
+	for (int i = 0; i < NX_MAX_KTHREADS; i++) {
+		if (!nx_live[i]) {
+			nx_live[i] = k;
+			slot = i;
+			break;
+		}
+	}
+	mutexUnlock(&nx_kthread_lock);
+	rc = threadStart(&k->thread);
 	if (R_FAILED(rc)) {
+		if (slot >= 0) {
+			mutexLock(&nx_kthread_lock);
+			if (nx_live[slot] == k)
+				nx_live[slot] = NULL;
+			mutexUnlock(&nx_kthread_lock);
+		}
 		oplog("thread_start FAIL rc", (void *)(uintptr_t)rc);
-		threadClose(t);
-		free(t);
+		threadClose(&k->thread);
+		free(k);
 		return 0;
 	}
-	oplog("thread_create", t);
-	return (lkl_thread_t)t;
+	oplog("thread_create", &k->thread);
+	return (lkl_thread_t)&k->thread;
 }
 
 static void nx_thread_detach(void)
 {
-	/* ponytail: sem detach no Horizon; Thread structs de threads
-	 * não-joinadas vazam (poucos KB, threads do kernel vivem até o fim) */
+	mutexLock(&nx_kthread_lock);
+	struct nx_kthread *k = nx_find_self_locked();
+	if (k)
+		k->detached = 1;
+	mutexUnlock(&nx_kthread_lock);
 	oplog("thread_detach", NULL);
 }
 
 static void nx_thread_exit(void)
 {
 	oplog("thread_exit", NULL);
+	nx_queue_detached_self();
 	threadExit();
 }
 
 static int nx_thread_join(lkl_thread_t tid)
 {
-	Thread *t = (Thread *)tid;
+	struct nx_kthread *k = (struct nx_kthread *)tid;
 
 	/* gx: a thread that could not be made (nx_thread_create() gave 0):
 	 * the kernel's way back from a failed creation joins it, and waiting
 	 * on no handle crashed. */
-	if (!t)
+	if (!k)
 		return -1;
-	oplog("thread_join>", t);
-	if (R_FAILED(threadWaitForExit(t)))
+	oplog("thread_join>", &k->thread);
+	if (R_FAILED(threadWaitForExit(&k->thread)))
 		return -1;
-	threadClose(t);
-	free(t);
-	oplog("thread_join<", t);
+	mutexLock(&nx_kthread_lock);
+	for (int i = 0; i < NX_MAX_KTHREADS; i++) {
+		if (nx_live[i] == k) {
+			nx_live[i] = NULL;
+			break;
+		}
+	}
+	mutexUnlock(&nx_kthread_lock);
+	if (gx_forget_thread)
+		gx_forget_thread(k->thread.handle);
+	threadClose(&k->thread);
+	free(k);
+	oplog("thread_join<", k);
 	return 0;
 }
 
@@ -433,6 +541,8 @@ static void *nx_timer_alloc(void (*fn)(void))
 	if (gx_know_thread)
 		gx_know_thread(t->thread.handle, "timer");
 	if (R_FAILED(threadStart(&t->thread))) {
+		if (gx_forget_thread)
+			gx_forget_thread(t->thread.handle);
 		threadClose(&t->thread);
 		free(t);
 		return NULL;
@@ -465,6 +575,8 @@ static void nx_timer_free(void *timer)
 	condvarWakeAll(&t->cv);
 	mutexUnlock(&t->m);
 	threadWaitForExit(&t->thread);
+	if (gx_forget_thread)
+		gx_forget_thread(t->thread.handle);
 	threadClose(&t->thread);
 	free(t);
 }
