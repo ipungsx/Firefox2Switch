@@ -860,6 +860,23 @@ static uint64_t find_chunk_place(uint64_t size)
 	return find_free_aligned(size / GX_PAGE, size >= (2UL << 20) ? 2UL << 20 : GX_PAGE, GX_ARENA_DATA);
 }
 
+/* Maps a shared chunk at a free aligned address; if the host rejects an address
+ * (e.g. Horizon 0xd401 when a GPU/driver mapping sits in the way), quarantine
+ * that range as a hole and retry at the next free aligned place. */
+static uint64_t map_chunk_place(int handle, uint64_t size, int prot)
+{
+	for (int tries = 0; tries < 16; tries++) {
+		uint64_t base = find_chunk_place(size);
+
+		if (!base)
+			return 0;
+		if (!host_shared_map(handle, (void *)base, size, prot))
+			return base;
+		memset(&page_state[page_of(base)], PG_USED | PG_HOLE, size / GX_PAGE);
+	}
+	return 0;
+}
+
 /* Gets a chunk of the host's shared memory, mapped for ourselves. */
 static struct chunk *new_chunk(uint64_t size, int pooled)
 {
@@ -870,11 +887,11 @@ static struct chunk *new_chunk(uint64_t size, int pooled)
 			c = &chunks[i];
 	if (!c)
 		return NULL;
-	c->addr = find_chunk_place(size);
-	c->handle = c->addr ? host_shared_new(size) : -1;
+	c->handle = host_shared_new(size);
 	if (c->handle < 0)
 		return NULL;
-	if (host_shared_map(c->handle, (void *)c->addr, size, GX_PROT_READ | GX_PROT_WRITE)) {
+	c->addr = map_chunk_place(c->handle, size, GX_PROT_READ | GX_PROT_WRITE);
+	if (!c->addr) {
 		host_shared_free(c->handle);
 		return NULL;
 	}
@@ -1320,9 +1337,7 @@ static long map_shared(uint64_t len, int prot, int fd, uint64_t off)
 		base = s->addr;
 		v->addr = base + off;
 	} else {
-		base = find_chunk_place(s->chunk->size);
-		if (base && host_shared_map(s->chunk->handle, (void *)base, s->chunk->size, prot))
-			base = 0;
+		base = map_chunk_place(s->chunk->handle, s->chunk->size, prot);
 		if (base)
 			memset(&page_state[page_of(base)],
 			       PG_USED | PG_COMMITTED | PG_SHARED | (prot & PG_PROT),
@@ -1330,8 +1345,21 @@ static long map_shared(uint64_t len, int prot, int fd, uint64_t off)
 		v->addr = base + s->off + off;
 	}
 	if (!base) {
-		if (!--s->views)
+		if (!--s->views) {
 			close_shared(s);
+		} else if (s->written && s->fd >= 0 && off < s->size) {
+			/* Another view still holds the live chunk, so do_mmap()'s
+			 * private-copy fallback would read stale zeroes unless we
+			 * flush the requested slice to the backing file first. */
+			uint64_t flush_len = off + len <= s->size ? len : s->size - off;
+			for (uint64_t done = 0; done < flush_len;) {
+				long n = lkl_sys_pwrite64(s->fd, (char *)s->addr + off + done,
+							  flush_len - done, off + done);
+				if (n <= 0)
+					break;
+				done += (uint64_t)n;
+			}
+		}
 		return 0;
 	}
 	v->base = base;

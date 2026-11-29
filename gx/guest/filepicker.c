@@ -30,6 +30,7 @@ typedef int (*GSourceFunc)(void *user_data);
 
 static void *active_chooser;
 static guint poll_source_id;
+static int emitting_response;
 static char active_path[1100];
 
 static void *sym_default(const char *name)
@@ -37,19 +38,67 @@ static void *sym_default(const char *name)
 	return dlsym(RTLD_DEFAULT, name);
 }
 
+#define G_SIGNAL_MATCH_ID   (1 << 0)
+#define G_SIGNAL_MATCH_DATA (1 << 4)
+
 static void emit_response(void *chooser, int response_id)
 {
 	void (*fn_emit)(void *, const char *, ...) = sym_default("g_signal_emit_by_name");
 	void *(*fn_ref)(void *) = sym_default("g_object_ref");
 	void (*fn_unref)(void *) = sym_default("g_object_unref");
+	GType (*fn_dialog_type)(void) = sym_default("gtk_dialog_get_type");
+	guint (*fn_lookup)(const char *, GType) = sym_default("g_signal_lookup");
+	guint (*fn_disconnect)(void *, int, guint, guint, void *, void *, void *) =
+		sym_default("g_signal_handlers_disconnect_matched");
 
 	if (!fn_emit || !chooser)
 		return;
 	if (fn_ref)
 		fn_ref(chooser);
+	/* GtkFileChooserDialog binds its own internal response_cb (with user_data
+	 * equal to the dialog or NULL) which calls _gtk_file_chooser_embed_should_respond()
+	 * and stops the "response" emission when the hidden GTK widget has no selection.
+	 * Disconnect GTK's internal handler (Firefox passes nsFilePicker* as data) and
+	 * guard g_signal_stop_emission_by_name while emitting. */
+	if (fn_dialog_type && fn_lookup && fn_disconnect) {
+		guint sig_id = fn_lookup("response", fn_dialog_type());
+		if (sig_id) {
+			fn_disconnect(chooser, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA,
+				      sig_id, 0, NULL, NULL, chooser);
+			fn_disconnect(chooser, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA,
+				      sig_id, 0, NULL, NULL, NULL);
+		}
+	}
+	emitting_response = 1;
 	fn_emit(chooser, "response", response_id);
+	emitting_response = 0;
 	if (fn_unref)
 		fn_unref(chooser);
+}
+
+void g_signal_stop_emission_by_name(void *instance, const char *detailed_signal)
+{
+	static void (*real_stop)(void *, const char *);
+
+	if (emitting_response && instance == active_chooser &&
+	    detailed_signal && !strcmp(detailed_signal, "response"))
+		return;
+	if (!real_stop)
+		real_stop = dlsym(RTLD_NEXT, "g_signal_stop_emission_by_name");
+	if (real_stop)
+		real_stop(instance, detailed_signal);
+}
+
+void g_signal_stop_emission(void *instance, guint signal_id, guint detail)
+{
+	static void (*real_stop)(void *, guint, guint);
+
+	if (emitting_response && instance == active_chooser)
+		return;
+	if (!real_stop)
+		real_stop = dlsym(RTLD_NEXT, "g_signal_stop_emission");
+	if (real_stop)
+		real_stop(instance, signal_id, detail);
 }
 
 static int poll_picker_cb(void *data)
@@ -113,6 +162,7 @@ static int start_switch_picker(void *chooser)
 
 	if (action == GTK_FILE_CHOOSER_ACTION_SAVE) {
 		char *(*fn_get_name)(void *) = sym_default("gtk_file_chooser_get_current_name");
+		void (*fn_no_confirm)(void *, gboolean) = sym_default("gtk_file_chooser_set_do_overwrite_confirmation");
 		void (*fn_gfree)(void *) = sym_default("g_free");
 		char *name = fn_get_name ? fn_get_name(chooser) : NULL;
 		const char *base = (name && name[0]) ? name : "download.bin";
@@ -121,6 +171,8 @@ static int start_switch_picker(void *chooser)
 			base++;
 		if (!*base)
 			base = "download.bin";
+		if (fn_no_confirm)
+			fn_no_confirm(chooser, 0);
 		if (active_chooser)
 			cancel_pending(active_chooser);
 		active_chooser = chooser;

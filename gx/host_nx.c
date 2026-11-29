@@ -564,7 +564,7 @@ static __attribute__((unused)) void find_spans(void)
 /* Keeps the window of at most len bytes with the most free addresses. */
 static __attribute__((unused)) void choose_window(u64 len)
 {
-	u64 best = 0, best_start = 0, total = 0;
+	u64 best = 0, best_start = 0;
 	int kept = 0;
 
 	for (int i = 0; i < span_count; i++) {
@@ -588,10 +588,17 @@ static __attribute__((unused)) void choose_window(u64 len)
 		if (spans[kept].end > best_start + len)
 			spans[kept].end = best_start + len;
 		window_end = spans[kept].end;
-		total += spans[kept].end - spans[kept].start;
 		kept++;
 	}
 	span_count = kept;
+}
+
+static __attribute__((unused)) void log_window(void)
+{
+	u64 total = 0;
+
+	for (int i = 0; i < span_count; i++)
+		total += spans[i].end - spans[i].start;
 	host_log("gx: %lu GB of addresses free in %d runs, between %#lx and %#lx\n",
 		 (unsigned long)(total >> 30), span_count, (unsigned long)window_start,
 		 (unsigned long)window_end);
@@ -628,15 +635,18 @@ void *host_reserve(size_t *len)
 
 	if (ro_open())
 		return NULL;
+	/* Hold virtmemLock across scan + reservation so Mesa/libnx (running
+	 * host_loading_tick() on the main thread) cannot map into a span
+	 * between find_spans() and virtmemAddReservation(). */
+	virtmemLock();
 	find_spans();
 	choose_window(*len);
-	if (!span_count)
-		return NULL;
-	/* So that libnx maps nothing of its own where the guest will be. */
-	virtmemLock();
 	for (int i = 0; i < span_count; i++)
 		virtmemAddReservation((void *)spans[i].start, spans[i].end - spans[i].start);
 	virtmemUnlock();
+	if (!span_count)
+		return NULL;
+	log_window();
 	addr = (void *)window_start;
 	*len = window_end - window_start;
 	arena = addr;
@@ -1484,8 +1494,23 @@ int host_shared_map(int handle, void *addr, size_t len, int prot)
 	rc = svcMapSharedMemory(shared_handles[handle], addr, len, Perm_Rw);
 	mutexUnlock(&mem_lock);
 
-	if (R_FAILED(rc))
-		host_log("gx: cannot map shared memory at %p (%#x)\n", addr, rc);
+	if (R_FAILED(rc)) {
+		MemoryInfo mi = { 0 };
+		u32 pi = 0;
+		u64 p = (u64)addr, end = p + len;
+
+		while (p < end && R_SUCCEEDED(svcQueryMemory(&mi, &pi, p)) && mi.size) {
+			if (mi.type != MemType_Unmapped)
+				break;
+			p = mi.addr + mi.size;
+		}
+		if (p < end && mi.type != MemType_Unmapped)
+			host_log("gx: cannot map shared memory at %p+%#lx (%#x): conflict %#lx+%#lx type %#x attr %#x perm %#x\n",
+				 addr, (unsigned long)len, rc, (unsigned long)mi.addr,
+				 (unsigned long)mi.size, mi.type, mi.attr, mi.perm);
+		else
+			host_log("gx: cannot map shared memory at %p (%#x)\n", addr, rc);
+	}
 	return R_FAILED(rc) ? -1 : 0;
 }
 
@@ -1897,7 +1922,7 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 22 of Horizon OS's 96 threads for critical threads
+/* Reserve the top 16 of Horizon OS's 96 threads for critical threads
  * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink)
  * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
@@ -1905,7 +1930,7 @@ int host_thread_budget(int critical)
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 74;
+	return count_threads() < 80;
 }
 
 void host_thread_exit(void)
@@ -2854,25 +2879,35 @@ static long gx_file_pick_open(void)
 static long gx_file_pick_poll(char *out, long cap)
 {
 	long st;
+	char delivered[1100];
+	int was_cancelled = 0;
 
+	delivered[0] = 0;
 	mutexLock(&picker_lock);
 	if (gx_picker_state == 3) {
+		size_t n = strlen(gx_picker_path);
 		if (out && cap > 0) {
-			size_t n = strlen(gx_picker_path);
-			if ((long)n >= cap)
-				n = (size_t)(cap - 1);
-			memcpy(out, gx_picker_path, n);
-			out[n] = 0;
+			size_t m = n;
+			if ((long)m >= cap)
+				m = (size_t)(cap - 1);
+			memcpy(out, gx_picker_path, m);
+			out[m] = 0;
 		}
+		snprintf(delivered, sizeof(delivered), "%s", gx_picker_path);
 		gx_picker_state = 0;
 		st = 1;
 	} else if (gx_picker_state == -1 || gx_picker_state == 0) {
+		was_cancelled = (gx_picker_state == -1);
 		gx_picker_state = 0;
 		st = -1;
 	} else {
 		st = 0;
 	}
 	mutexUnlock(&picker_lock);
+	if (st == 1 && delivered[0])
+		host_log("gx: file picker delivered to Firefox: %s\n", delivered);
+	else if (was_cancelled)
+		host_log("gx: file picker cancelled\n");
 	return st;
 }
 
