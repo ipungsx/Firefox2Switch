@@ -2,6 +2,17 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.12]
+
+### Fixed
+- **False Out-Of-Memory crash after ~5 minutes (`the kernel is short of memory records (8502)` / `wr_renderer_render: OutOfMemory`)**:
+  - Disabling the debug `watchdog` thread in Wayland mode (v2.0.9) meant `kernel_blocks` was only ever incremented on map and never recounted, falsely crossing `KERNEL_BLOCKS_MAX` (8500) after ~5 minutes of browsing even with >1 GB of free RAM.
+  - Added on-demand `recount_kernel_blocks()` inside `host_commit()` so the true Horizon OS block count is verified before refusing memory, eliminating the 5-minute OOM crash without needing a background watchdog thread.
+
+### Performance
+- **+75% faster active browsing CPU speed (1785 MHz vs 1020 MHz)**: Previously Switch CPU Boost (`ApmCpuBoostMode_FastLoad`) dropped back to 1020 MHz after 40 seconds because Firefox does not trigger Chromium's CDP `host_busy()`. `host_present()` now keeps `1785 MHz` active while Firefox is rendering frames (Software WebRender is CPU-bound) and automatically returns to `1020 MHz` after 15 seconds of idle.
+- **Faster page paint & image decoding**: Set `nglayout.initialpaint.delay = 0`, `network.http.pacing.requests.enabled = false`, 4x larger image decode chunks (`image.mem.decode_bytes_at_a_time = 262144`), and 96 MB RAM cache (`browser.cache.memory.capacity = 98304`, `max_entry_size = 16384`).
+
 ## [v2.0.11]
 
 ### Fixed
