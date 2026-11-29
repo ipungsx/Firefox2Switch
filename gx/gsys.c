@@ -83,6 +83,31 @@ void gx_set_cpus(int count)
 
 static struct gx_thread threads[GX_MAX_THREADS];
 static int thread_used[GX_MAX_THREADS];
+static struct gx_ksigaction gx_sigactions[GX_NSIG];
+
+int gx_get_sigaction(int sig, struct gx_ksigaction *out)
+{
+	uint64_t h;
+
+	if (sig < 1 || sig >= GX_NSIG)
+		return 0;
+	h = __atomic_load_n(&gx_sigactions[sig].sa_handler, __ATOMIC_ACQUIRE);
+	if (h <= 1)
+		return 0;
+	if (out) {
+		out->sa_handler = h;
+		out->sa_flags = gx_sigactions[sig].sa_flags;
+		out->sa_restorer = gx_sigactions[sig].sa_restorer;
+		out->sa_mask = gx_sigactions[sig].sa_mask;
+	}
+	return 1;
+}
+
+void gx_reset_sigaction(int sig)
+{
+	if (sig >= 1 && sig < GX_NSIG)
+		__atomic_store_n(&gx_sigactions[sig].sa_handler, 0, __ATOMIC_RELEASE);
+}
 static int next_tid = 101;
 static int live_threads = 1;
 static struct host_lock *big_lock;
@@ -604,7 +629,27 @@ static long dispatch(struct gx_frame *f, struct gx_thread *self)
 		*(uint64_t *)f->x[2] = cpus >= 64 ? ~0UL : (1UL << cpus) - 1;
 		return 8;
 
-	case 134:                          /* rt_sigaction */
+	case 134: {                        /* rt_sigaction */
+		int sig = (int)f->x[0];
+		const struct gx_ksigaction *act = (const struct gx_ksigaction *)f->x[1];
+		struct gx_ksigaction *oldact = (struct gx_ksigaction *)f->x[2];
+
+		if (sig < 1 || sig >= GX_NSIG)
+			return -GX_EINVAL;
+		if (oldact) {
+			oldact->sa_handler = __atomic_load_n(&gx_sigactions[sig].sa_handler, __ATOMIC_ACQUIRE);
+			oldact->sa_flags = gx_sigactions[sig].sa_flags;
+			oldact->sa_restorer = gx_sigactions[sig].sa_restorer;
+			oldact->sa_mask = gx_sigactions[sig].sa_mask;
+		}
+		if (act && sig != 9 && sig != 19) {
+			gx_sigactions[sig].sa_flags = act->sa_flags;
+			gx_sigactions[sig].sa_restorer = act->sa_restorer;
+			gx_sigactions[sig].sa_mask = act->sa_mask;
+			__atomic_store_n(&gx_sigactions[sig].sa_handler, act->sa_handler, __ATOMIC_RELEASE);
+		}
+		return 0;
+	}
 	case 135:                          /* rt_sigprocmask */
 	case 132:                          /* sigaltstack */
 		return 0;

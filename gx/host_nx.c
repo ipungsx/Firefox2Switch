@@ -3309,6 +3309,141 @@ int gx_nx_fault(u64 addr, int exec)
 	return fixed;
 }
 
+/* Kernel exception context passed in x1 to __libnx_exception_entry (nx/exception.S). */
+struct gx_nx_exc_ctx {
+	uint64_t x[9];     /*   0..64: x0-x8 */
+	uint64_t lr;       /*  72 */
+	uint64_t sp;       /*  80 */
+	uint64_t pc;       /*  88 */
+	uint32_t pstate;   /*  96 */
+	uint32_t afsr0;    /* 100 */
+	uint32_t afsr1;    /* 104 */
+	uint32_t esr;      /* 108 */
+	uint64_t far;      /* 112 */
+};
+
+/* Linux aarch64 siginfo_t and ucontext_t layouts (glibc / kernel ABI). */
+struct gx_siginfo {
+	int32_t si_signo;
+	int32_t si_errno;
+	int32_t si_code;
+	int32_t _pad0;
+	uint64_t si_addr;
+	uint8_t _pad[104];
+};
+
+struct gx_ucontext {
+	uint64_t uc_flags;         /*   0 */
+	uint64_t uc_link;          /*   8 */
+	uint64_t ss_sp;            /*  16 */
+	int32_t ss_flags;          /*  24 */
+	int32_t ss_pad;            /*  28 */
+	uint64_t ss_size;          /*  32 */
+	uint64_t uc_sigmask[16];   /*  40..167 */
+	uint64_t _pad_align;       /* 168..175 */
+	uint64_t fault_address;    /* 176 (0xb0) */
+	uint64_t regs[31];         /* 184..431 (regs[29] = 416) */
+	uint64_t sp;               /* 432 (0x1b0) */
+	uint64_t pc;               /* 440 (0x1b8) */
+	uint64_t pstate;           /* 448 (0x1c0) */
+	uint64_t _pad2;            /* 456 (0x1c8) */
+	uint8_t reserved[256];     /* 464..719 */
+};
+
+_Static_assert(offsetof(struct gx_nx_exc_ctx, far) == 112, "exc_ctx far offset");
+_Static_assert(offsetof(struct gx_siginfo, si_addr) == 16, "siginfo si_addr offset");
+_Static_assert(offsetof(struct gx_ucontext, regs) == 184, "ucontext regs offset");
+_Static_assert(offsetof(struct gx_ucontext, sp) == 432, "ucontext sp offset");
+_Static_assert(offsetof(struct gx_ucontext, pc) == 440, "ucontext pc offset");
+
+/* Deliver a synchronous guest fault (SIGILL=4, SIGSEGV=11) to the guest's
+ * rt_sigaction handler (e.g. SpiderMonkey WasmTrapHandler). Returns 1 if the
+ * handler redirected pc and the thread should resume, or 0 for a real crash. */
+int gx_nx_signal(void *ctx_raw, uint64_t *frame, int signum)
+{
+	static Handle sig_active[8];
+	static int said_sig;
+	struct gx_nx_exc_ctx *ctx = (struct gx_nx_exc_ctx *)ctx_raw;
+	struct gx_ksigaction sa;
+	struct gx_siginfo si;
+	struct gx_ucontext uc;
+	uint64_t orig_pc = ctx->pc;
+	Handle me = threadGetCurHandle();
+	int slot = -1;
+
+	/* Only deliver signals for faults in guest code with a guest handler. */
+	if (!gmem_describe(orig_pc, &(uint64_t){ 0 }))
+		return 0;
+	if (!gx_get_sigaction(signum, &sa))
+		return 0;
+	if (!gmem_describe(sa.sa_handler, &(uint64_t){ 0 }))
+		return 0;
+
+	/* Guard against recursive faults inside the signal handler itself. */
+	for (int i = 0; i < 8; i++) {
+		if (__atomic_load_n(&sig_active[i], __ATOMIC_ACQUIRE) == me)
+			return 0;
+	}
+	for (int i = 0; i < 8; i++) {
+		Handle zero = 0;
+
+		if (__atomic_compare_exchange_n(&sig_active[i], &zero, me, 0,
+						__ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0)
+		return 0;
+
+	if (sa.sa_flags & GX_SA_RESETHAND)
+		gx_reset_sigaction(signum);
+
+	memset(&si, 0, sizeof(si));
+	si.si_signo = signum;
+	si.si_code = 1; /* ILL_ILLOPC / SEGV_MAPERR */
+	si.si_addr = (signum == 4) ? orig_pc : ctx->far;
+
+	memset(&uc, 0, sizeof(uc));
+	uc.fault_address = ctx->far;
+	for (int i = 0; i < 9; i++)
+		uc.regs[i] = ctx->x[i];
+	for (int i = 0; i < 10; i++)
+		uc.regs[9 + i] = frame[2 + i];    /* x9..x18 */
+	for (int i = 0; i < 10; i++)
+		uc.regs[19 + i] = frame[80 + i];  /* x19..x28 */
+	uc.regs[29] = frame[13];                  /* x29 (fp) */
+	uc.regs[30] = ctx->lr;                    /* x30 (lr) */
+	uc.sp = ctx->sp;
+	uc.pc = orig_pc;
+	uc.pstate = ctx->pstate;
+
+	((void (*)(int, struct gx_siginfo *, struct gx_ucontext *))sa.sa_handler)(signum, &si, &uc);
+
+	__atomic_store_n(&sig_active[slot], 0, __ATOMIC_RELEASE);
+
+	/* If the handler did not redirect PC, treat it as an unhandled crash. */
+	if (uc.pc == orig_pc)
+		return 0;
+
+	for (int i = 0; i < 9; i++)
+		ctx->x[i] = uc.regs[i];
+	for (int i = 0; i < 10; i++)
+		frame[2 + i] = uc.regs[9 + i];
+	for (int i = 0; i < 10; i++)
+		frame[80 + i] = uc.regs[19 + i];
+	frame[13] = uc.regs[29];
+	ctx->lr = uc.regs[30];
+	ctx->sp = uc.sp;
+	ctx->pc = uc.pc;
+	ctx->pstate = (uint32_t)uc.pstate;
+
+	if (said_sig < 8 && __atomic_fetch_add(&said_sig, 1, __ATOMIC_SEQ_CST) < 8)
+		host_log("gx: signal %d at %#lx handled by guest -> %#lx\n",
+			 signum, (unsigned long)orig_pc, (unsigned long)uc.pc);
+	return 1;
+}
+
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
 	static int reported;
@@ -4101,6 +4236,7 @@ static int wayland;   /* -w: the program wants a Wayland display (wl.c) */
 static int tv_mode;
 static int start_full_screen;   /* -F */
 static int stay_720p;           /* -l */
+static int hw_render;           /* -G: hardware WebRender (GPU/EGL) */
 
 /* 1920 x 1080 in the dock, 1280 x 720 out of it (wl.h); said to wl.c when
  * it changes. On the Switch 2, whose own screen is 1920 x 1080, that in both:
@@ -5639,8 +5775,27 @@ static void run(void *arg)
 	}
 	if (profile_mounted)
 		unlock_profile();
-	if (wayland)
+	if (wayland) {
+		static const char hw_prefs[] =
+			"user_pref(\"gfx.webrender.software\", false);\n"
+			"user_pref(\"gfx.webrender.all\", true);\n"
+			"user_pref(\"gfx.webrender.enabled\", true);\n"
+			"user_pref(\"layers.acceleration.force-enabled\", true);\n"
+			"user_pref(\"webgl.force-enabled\", true);\n";
+		static const char sw_prefs[] =
+			"user_pref(\"gfx.webrender.software\", true);\n"
+			"user_pref(\"gfx.webrender.all\", false);\n"
+			"user_pref(\"layers.acceleration.force-enabled\", false);\n";
+		const char *prefs = hw_render ? hw_prefs : sw_prefs;
+		int ufd = lkl_sys_open("/root/user.js", LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0644);
+
+		if (ufd >= 0) {
+			lkl_sys_write(ufd, prefs, strlen(prefs));
+			lkl_sys_close(ufd);
+		}
+		host_log("gx: renderer: %s\n", hw_render ? "hardware WebRender (EGL/GPU)" : "software WebRender");
 		system_title_bar();
+	}
 	if (cpu_count)
 		gx_set_cpus(cpu_count);
 	if (profiling)
@@ -5663,7 +5818,19 @@ static void run(void *arg)
 	host_log("gx: no faults on the Switch 2: V8 without compiled code (--jitless)\n");
 #endif
 	host_log("gx: running %s\n\n", guest_argv[0]);
-	gx_exec(guest_argv[0], guest_argc, guest_argv, guest_env);
+	{
+		char *env[32];
+		int n = 0;
+
+		for (; guest_env[n] && n < 29; n++)
+			env[n] = guest_env[n];
+		if (hw_render) {
+			env[n++] = "MOZ_WEBRENDER=1";
+			env[n++] = "MOZ_ACCELERATED=1";
+		}
+		env[n] = NULL;
+		gx_exec(guest_argv[0], guest_argc, guest_argv, env);
+	}
 	host_exit(1);
 }
 
@@ -6125,6 +6292,7 @@ int main(int argc, char **argv)
 	 *   -N<url>       a page to go to once open (chrome:// ones)
 	 *   -A<l>,<t>,<r>,<b>  where the address bar is
 	 *   -l            720p on a TV too
+	 *   -G            hardware WebRender (GPU/EGL)
 	 *   -p            diagnostics in the log; -t traces every syscall
 	 *   -x<letters>   experiments (b, h, p, d: see below) */
 	for (char *word = strtok(commands[choice], " "); word && guest_argc < MAX_ARGS;
@@ -6140,6 +6308,8 @@ int main(int argc, char **argv)
 			tv_mode = 1;
 		else if (!guest_argc && !strcmp(word, "-l"))
 			stay_720p = 1;   /* not 1080p on a TV: faster */
+		else if (!guest_argc && !strcmp(word, "-G"))
+			hw_render = 1;   /* hardware WebRender (GPU/EGL) */
 		else if (!guest_argc && !strcmp(word, "-F"))
 			start_full_screen = 1;   /* a site of the launcher's, full screen */
 		else if (!guest_argc && !strncmp(word, "-M", 2))
