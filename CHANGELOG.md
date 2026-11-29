@@ -2,6 +2,14 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.20]
+
+### Added
+- **Sequential crash log archiving (`logs1.log`, `logs2.log`, `logs3.log`, ...)**:
+  - Every crash, abnormal guest exit (`host_exit` with non-zero code), or hung browser exit now archives `firefox2switch.log` into a unique chronological file in `sdmc:/switch/Firefox2Switch/logs<N>.log` (picking `max_existing + 1`) so multiple crashes can be collected without overwriting earlier logs.
+  - Added a `.running` session sentinel checked at startup (`archive_unclean_log()`): even hard freezes or Atmosphère panics that terminate the app before the crash dialog runs are automatically rescued into the next `logs<N>.log` on the following launch before opening a fresh `firefox2switch.log`.
+  - Updated the Switch crash dialog (`say_crashed()`) to display the exact archived log filename (`sdmc:/switch/Firefox2Switch/logs<N>.log`). Normal clean exits still remove `.running` without creating extra `logs*.log` files.
+
 ## [v2.0.19]
 
 ### Fixed
