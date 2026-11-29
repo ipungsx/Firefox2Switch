@@ -2,6 +2,16 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.13]
+
+### Added
+- **Full FFmpeg video & audio codecs (`libavcodec.so.59`, `libavutil.so.57`, `libswresample.so.4`) bundled in `firefox-full.ext4`**:
+  - Firefox now natively `dlopen()`s `libavcodec.so.59` for **H.264, AAC, MP4, VP8, VP9, MP3, Opus** playback on YouTube, Dailymotion, and HTML5 video sites (eliminates *"To play video, you may need to install the required video codecs"* and Dailymotion *"Browser not compatible"*).
+
+### Fixed & Performance
+- **Media decoder thread safety**: Set `media.num-decode-threads = 1`, disabled unused `media.navigator` / `media.webspeech` threads, and added `MediaPDecoder` & `MediaSupervisor` to safe `EAGAIN` pool deferral in `gx/gsys.c` to prevent video playback from exhausting Horizon OS's 96-thread limit.
+- **Faster YouTube/Dailymotion loading & fewer NAT socket drops**: Raised `network.http.max-connections` to `12` (`4` per server), shortened `network.http.keep-alive.timeout` to `30s` (prevents `nat: no socket for a connection (error 24)`), and set `network.dnsCacheExpiration = 300s`.
+
 ## [v2.0.12]
 
 ### Fixed

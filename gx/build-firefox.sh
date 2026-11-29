@@ -171,9 +171,11 @@ pref("network.predictor.enabled", false);
 pref("network.prefetch-next", false);
 pref("network.http.http3.enabled", false);
 pref("network.http.speculative-parallel-limit", 0);
-pref("network.http.max-connections", 6);
-pref("network.http.max-persistent-connections-per-server", 2);
-pref("network.http.max-urgent-start-excessive-connections-per-host", 1);
+pref("network.http.max-connections", 12);
+pref("network.http.max-persistent-connections-per-server", 4);
+pref("network.http.max-urgent-start-excessive-connections-per-host", 2);
+pref("network.http.keep-alive.timeout", 30);
+pref("network.dnsCacheExpiration", 300);
 // Ultra-light 30 FPS profile: reduced motion, no AV1 multi-thread decode, no RemoteSettings/OCSP/bfcache
 pref("layout.frame_rate", 30);
 pref("general.smoothScroll", false);
@@ -182,7 +184,13 @@ pref("dom.maxHardwareConcurrency", 1);
 pref("dom.workers.maxPerDomain.chrome", 1);
 pref("javascript.options.helper_thread_count", 1);
 pref("media.av1.enabled", false);
+pref("media.ffmpeg.enabled", true);
+pref("media.ffvpx.enabled", true);
+pref("media.num-decode-threads", 1);
 pref("media.hardware-video-decoding.enabled", false);
+pref("media.navigator.enabled", false);
+pref("media.webspeech.synth.enabled", false);
+pref("media.webspeech.recognition.enable", false);
 pref("gfx.canvas.accelerated", false);
 pref("browser.cache.memory.capacity", 98304);
 pref("browser.cache.memory.max_entry_size", 16384);
@@ -265,12 +273,13 @@ EOF
 	# Collect every shared library needed by firefox-esr and its internal .so modules
 	echo "== collecting arm64 shared libraries"
 	LIBS_LIST=$(mktemp)
-	for bin in "$FIREFOX_BIN" "$FIREFOX_DIR"/*.so; do
+	for bin in "$FIREFOX_BIN" "$FIREFOX_DIR"/*.so \
+		$ARM64_LIB/libavcodec.so.59 $ARM64_LIB/libavutil.so.57 $ARM64_LIB/libswresample.so.4; do
 		[ -e "$bin" ] || continue
 		$QEMU $ARM64_LD --library-path "$FIREFOX_DIR:$ARM64_LIB" --list "$bin" 2>/dev/null \
 			| awk '$2 == "=>" && $3 ~ /^\// { print $3 }' >>"$LIBS_LIST"
 	done
-	# Add runtime-loaded GTK3, Wayland, NSS, and GdkPixbuf libraries
+	# Add runtime-loaded GTK3, Wayland, NSS, GdkPixbuf, and FFmpeg (H.264/AAC/MP4) codec libraries
 	for extra in \
 		$ARM64_LIB/libsoftokn3.so $ARM64_LIB/libfreebl3.so $ARM64_LIB/libfreeblpriv3.so \
 		$ARM64_LIB/libnssckbi.so $ARM64_LIB/libnssdbm3.so $ARM64_LIB/libsqlite3.so.0 \
@@ -278,7 +287,8 @@ EOF
 		$ARM64_LIB/libwayland-client.so.0 $ARM64_LIB/libwayland-egl.so.1 $ARM64_LIB/libwayland-cursor.so.0 \
 		$ARM64_LIB/libgtk-3.so.0 $ARM64_LIB/libgdk-3.so.0 $ARM64_LIB/libxkbcommon.so.0 \
 		$ARM64_LIB/libdbus-1.so.3 $ARM64_LIB/libdbus-glib-1.so.2 \
-		$ARM64_LIB/libepoxy.so.0 $ARM64_LIB/libatk-1.0.so.0 $ARM64_LIB/libatk-bridge-2.0.so.0; do
+		$ARM64_LIB/libepoxy.so.0 $ARM64_LIB/libatk-1.0.so.0 $ARM64_LIB/libatk-bridge-2.0.so.0 \
+		$ARM64_LIB/libavcodec.so.59 $ARM64_LIB/libavutil.so.57 $ARM64_LIB/libswresample.so.4; do
 		[ -e "$extra" ] && echo "$extra" >>"$LIBS_LIST"
 	done
 
