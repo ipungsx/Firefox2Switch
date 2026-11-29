@@ -201,15 +201,30 @@ static int posix_sim_threads(void)
 int host_thread_budget(int critical)
 {
 	static int sim = -1;
+	static int peak = 0;
 
 	if (sim < 0)
 		sim = getenv("GX_SIM_SWITCH_THREADS") != NULL;
 	if (!sim)
 		return 1;
 	int cur = posix_sim_threads();
-	if (critical)
-		return cur < 96;
-	return cur < 90;
+	if (cur > peak) {
+		peak = cur;
+		if (peak >= 50 && (peak % 5 == 0 || peak >= 80))
+			fprintf(stderr, "gx: [sim-switch] threads=%d (peak=%d/96)\n", cur, peak);
+	}
+	if (critical) {
+		if (cur >= 96) {
+			fprintf(stderr, "gx: [sim-switch] CRITICAL thread blocked at %d/96\n", cur);
+			return 0;
+		}
+		return 1;
+	}
+	if (cur >= 86) {
+		fprintf(stderr, "gx: [sim-switch] pool thread deferred at %d/96 (reserving 10 for critical)\n", cur);
+		return 0;
+	}
+	return 1;
 }
 
 int host_thread_start(void (*fn)(void *), void *arg)
@@ -219,6 +234,12 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	pthread_t t;
 	int ret;
 
+	if (getenv("GX_SIM_SWITCH_THREADS") && posix_sim_threads() >= 96) {
+		fprintf(stderr, "gx: [sim-switch] cannot start a thread (0x10801), with %d of them\n",
+			posix_sim_threads());
+		free(s);
+		return -1;
+	}
 	s->fn = fn;
 	s->arg = arg;
 	pthread_attr_init(&attr);

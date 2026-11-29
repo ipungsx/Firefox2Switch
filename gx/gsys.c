@@ -273,9 +273,19 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 			 (unsigned long)flags);
 		return -GX_ENOSYS;
 	}
-	critical = self && (strncmp(self->name, "Renderer", 8) == 0 ||
-			    strncmp(self->name, "Compositor", 10) == 0 ||
-			    strncmp(self->name, "WR", 2) == 0);
+	/* Pure C++/GLib worker pools cleanly reuse existing workers on EAGAIN,
+	 * whereas Main Thread (mozStorage), Renderer/Compositor/WR (wr_window_new),
+	 * and Rust threads (glean.init) panic/crash if thread creation fails.
+	 * Reserve the top 10 Horizon threads for critical & Rust callers. */
+	critical = !(self && (
+		strncmp(self->name, "Socket Thread", 13) == 0 ||
+		strncmp(self->name, "DNS Resolver", 12) == 0 ||
+		strncmp(self->name, "StreamTrans", 11) == 0 ||
+		strncmp(self->name, "BgIOThr", 7) == 0 ||
+		strncmp(self->name, "Backgro~Pool", 12) == 0 ||
+		strncmp(self->name, "IndexedDB IO", 12) == 0 ||
+		strncmp(self->name, "SSL Cert", 8) == 0 ||
+		strncmp(self->name, "pool-", 5) == 0));
 	if (!host_thread_budget(critical))
 		return -GX_EAGAIN;
 	lock();

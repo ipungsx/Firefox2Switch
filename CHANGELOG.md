@@ -2,6 +2,15 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.10]
+
+### Fixed
+- **Horizon OS 96-thread exhaustion crash (`0x10801` / `wr_window_new` / `Renderer` NULL crash)**:
+  - Restored safe thread budgeting in `host_thread_budget()` (reserving the top 10 of Horizon OS's 96 threads) while narrowing `EAGAIN` deferral in `do_clone()` strictly to pure C++/GLib worker pools (`Socket Thread`, `DNS Resolver`, `StreamTrans`, `BgIOThreadPool`, `BackgroundThreadPool`, `IndexedDB IO`, `SSL Cert`, `pool-*`).
+  - Preserves full 96-thread access for critical & Rust callers (`Main Thread`/mozStorage, `Renderer`, `Compositor`, `WebRender`, `glean.init`) so neither `mozStorage` nor WebRender/Rust threads panic on `EAGAIN`.
+  - Reduced baseline Firefox 153 ESR background workers/threads by disabling ML/AI inference (`browser.ml.*`), Translations, Firefox Accounts, RCWN, GMP/EME, SafeBrowsing provider URLs, Activity Stream feeds, and extra popup/search suggestions, and installing `policies.json` to `/etc/firefox/policies/policies.json`.
+  - Updated `GX_SIM_SWITCH_THREADS` simulation in `host_posix.c` to enforce the exact 86/96 Horizon OS thread ceiling for PC sandbox testing.
+
 ## [v2.0.9]
 
 ### Fixed
