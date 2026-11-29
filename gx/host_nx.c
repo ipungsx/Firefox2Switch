@@ -147,7 +147,9 @@ static void cores_init(void)
 
 static Mutex print_lock, mem_lock, screen_lock;
 static FILE *log_file;
-static volatile int finished;
+static char crash_log_path[256] = GX_DIR "/firefox2switch.log";
+static int quit_wanted;   /* Quit, chosen in the overlay */
+static volatile int finished, leaving;
 /* Something died that the guest cannot go on without: the main thread then
  * says so on the screen, where the browser's last picture would otherwise
  * stay as if it had frozen, and ends the program. ran_out: memory was
@@ -350,6 +352,109 @@ static void sync_log(void)
 		fsync(fileno(log_file));
 	}
 	mutexUnlock(&print_lock);
+}
+
+/* Pick the next sequential crash log path (logs1.log, logs2.log, logs3.log, ...)
+ * by scanning GX_DIR for the highest existing logs<N>.log and choosing max + 1. */
+static void next_crash_log_path(char *out, size_t room)
+{
+	DIR *d = opendir(GX_DIR);
+	int max_n = 0;
+
+	if (d) {
+		struct dirent *e;
+
+		while ((e = readdir(d)) != NULL) {
+			if (strncmp(e->d_name, "logs", 4) == 0) {
+				char *end = NULL;
+				long n = strtol(e->d_name + 4, &end, 10);
+
+				if (n > max_n && n < 99999 && end && strcmp(end, ".log") == 0)
+					max_n = (int)n;
+			}
+		}
+		closedir(d);
+	}
+	for (int n = max_n + 1; n <= 99999; n++) {
+		struct stat st;
+
+		snprintf(out, room, GX_DIR "/logs%d.log", n);
+		if (stat(out, &st) != 0)
+			return;
+	}
+	snprintf(out, room, GX_DIR "/logs99999.log");
+}
+
+/* Flush, close, and archive firefox2switch.log into a unique logs<N>.log file.
+ * Called on crashes, abnormal guest exits, hung browser exits, or at startup to
+ * rescue a previous hard-crash log whose .running sentinel was never removed. */
+static void save_crash_log(void)
+{
+	static int saved;
+	char dst[256];
+	struct stat st;
+	int locked = 0;
+
+	if (log_file) {
+		if (__atomic_exchange_n(&saved, 1, __ATOMIC_SEQ_CST))
+			return;
+		for (int i = 0; i < 50 && !(locked = mutexTryLock(&print_lock)); i++)
+			svcSleepThread(10000000ULL);
+		if (log_file) {
+			fflush(log_file);
+			fsync(fileno(log_file));
+			fclose(log_file);
+			log_file = NULL;
+		}
+		if (locked)
+			mutexUnlock(&print_lock);
+	}
+	if (stat(GX_DIR "/firefox2switch.log", &st) != 0 || st.st_size <= 0)
+		return;
+	next_crash_log_path(dst, sizeof(dst));
+	if (rename(GX_DIR "/firefox2switch.log", dst) != 0) {
+		FILE *src = fopen(GX_DIR "/firefox2switch.log", "rb");
+		FILE *out = src ? fopen(dst, "wb") : NULL;
+		int ok = 0;
+
+		if (src && out) {
+			static char buf[16384];
+			size_t n;
+
+			ok = 1;
+			while ((n = fread(buf, 1, sizeof(buf), src)) > 0) {
+				if (fwrite(buf, 1, n, out) != n) {
+					ok = 0;
+					break;
+				}
+			}
+			fflush(out);
+			fsync(fileno(out));
+		}
+		if (out)
+			fclose(out);
+		if (src)
+			fclose(src);
+		if (!ok)
+			return;
+		remove(GX_DIR "/firefox2switch.log");
+	}
+	snprintf(crash_log_path, sizeof(crash_log_path), "%s", dst);
+	remove(GX_DIR "/.running");
+}
+
+/* If the previous session died without a clean exit (hard crash, Atmosphere
+ * panic, or forced close while .running was still present), archive its log
+ * into logs<N>.log before opening the new session's firefox2switch.log. */
+static void archive_unclean_log(void)
+{
+	struct stat st;
+
+	if (stat(GX_DIR "/.running", &st) != 0)
+		return;
+	remove(GX_DIR "/.running");
+	if (stat(GX_DIR "/firefox2switch.log", &st) == 0 && st.st_size > 0)
+		save_crash_log();
 }
 
 void host_log(const char *fmt, ...)
@@ -2018,6 +2123,8 @@ void host_exit(int code)
 	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
 	sync_log();
 	finished = 1;
+	if (code != 0 && !__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST) && !leaving)
+		crashed = 1;
 	/* Other guest threads are left alone: Horizon cannot stop them, and
 	 * quitting ends the whole process. */
 	for (;;)
@@ -4038,7 +4145,6 @@ int host_ask_text(char *text, size_t room)
 #define QUEUED 64
 static struct cdp_input queued[QUEUED];
 static int queue_head, queue_count;
-static int quit_wanted;   /* Quit, chosen in the overlay */
 static int to_launcher;   /* and the launcher after (the overlay's Launcher) */
 
 static void push(int type, int x, int y)
@@ -5193,13 +5299,16 @@ static void read_commands(void)
 static void say_crashed(void)
 {
 	ErrorApplicationConfig c;
+	char detail[384];
 
+	snprintf(detail, sizeof(detail),
+		 ran_out ? "The page needed more memory than Firefox2Switch has.\n\nThe log is %s."
+			 : "The log is %s.",
+		 crash_log_path);
 	if (R_FAILED(errorApplicationCreate(&c,
 			ran_out ? "Firefox2Switch ran out of memory and has to close."
 				: "Firefox2Switch stopped working and has to close.",
-			ran_out ? "The page needed more memory than Firefox2Switch has.\n\n"
-				  "The log is sdmc:/switch/Firefox2Switch/firefox2switch.log."
-				: "The log is sdmc:/switch/Firefox2Switch/firefox2switch.log.")))
+			detail)))
 		return;
 	errorApplicationShow(&c);
 }
@@ -5674,7 +5783,7 @@ static void report_stuck(void)
 /* Asks the kernel how its memory is, when the watchdog says so: on a thread
  * of its own, since a kernel that has stopped never answers and whoever asks
  * waits with it. */
-static volatile int kernel_asked, leaving, left;
+static volatile int kernel_asked, left;
 
 static void kernel_probe(void *arg)
 {
@@ -5974,6 +6083,14 @@ int main(int argc, char **argv)
 		leave();   /* not a return: see __libnx_initheap() */
 	}
 	consoleClear();
+	archive_unclean_log();
+	snprintf(crash_log_path, sizeof(crash_log_path), GX_DIR "/firefox2switch.log");
+	{
+		FILE *mark = fopen(GX_DIR "/.running", "w");
+
+		if (mark)
+			fclose(mark);
+	}
 	log_file = fopen(GX_DIR "/firefox2switch.log", "w");
 	/* Written in large pieces once things run: see host_console_write(). */
 	if (log_file)
@@ -6180,10 +6297,11 @@ int main(int argc, char **argv)
 			break;
 		if (crashed) {
 			svcSleepThread(1000000000ULL);   /* what the others have to say */
+			save_crash_log();
 			say_crashed();
 			/* Straight out: the way below asks the browser to close
 			 * and waits on locks the dead thread may hold. The log
-			 * was written when it died. */
+			 * was archived to logs<N>.log above. */
 			leave();
 		}
 		svcSleepThread(16666666ULL);
@@ -6201,10 +6319,17 @@ int main(int argc, char **argv)
 	leaving = 1;
 	for (int i = 0; i < 500 && profile_mounted && !left; i++)
 		svcSleepThread(10000000ULL);   /* five seconds at most: the kernel may be stuck */
-	for (int i = 0; i < 100 && !mutexTryLock(&print_lock); i++)
-		svcSleepThread(10000000ULL);   /* not for ever: its holder may be stuck */
-	if (log_file)
-		fclose(log_file);
+	if (crashed || (wayland && !__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST) && !finished && !wl_closed())) {
+		save_crash_log();
+	} else {
+		for (int i = 0; i < 100 && !mutexTryLock(&print_lock); i++)
+			svcSleepThread(10000000ULL);   /* not for ever: its holder may be stuck */
+		if (log_file) {
+			fclose(log_file);
+			log_file = NULL;
+		}
+		remove(GX_DIR "/.running");
+	}
 	if (profile_image.file && mutexTryLock(&profile_image.lock))
 		fclose(profile_image.file);
 	/* Back to the launcher: the program started again, as its title does
