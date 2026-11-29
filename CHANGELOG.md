@@ -2,6 +2,19 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.15]
+
+### Fixed
+- **Native Switch audio via ALSA (eliminates PulseAudio prompt & `OpenCubeb()` failure)**:
+  - Implemented all missing `cubeb_alsa` symbols (`snd_config*`, `snd_pcm_open_lconf`, `snd_pcm_poll_descriptors*` backed by a pollable `pipe()`, `snd_pcm_hw_params_*`, `snd_pcm_nonblock`, `snd_pcm_pause`, `snd_pcm_frames_to_bytes`) in `gx/guest/asound.c` and exported them in `libasound.so.2`.
+  - Set `media.cubeb.backend = "alsa"` and `media.cubeb.sandbox = false` so Firefox routes audio directly to Switch `audout`.
+- **Pointer clicks inside popups & Firefox Options menu (pressing `A` no longer closes the menu)**:
+  - `pointer_enter()` and `pointer_to()` in `gx/wl.c` now hit-test `popups[]`, send `wl_pointer.leave` / `wl_pointer.enter` with popup-local coordinates `(x - p->x, y - p->y)`, and flush `pointer_frame()` before `wl_pointer.button`.
+- **Pointer clicks on YouTube (`m.youtube.com`)**:
+  - Disabled `dom.w3c_touch_events.enabled = 0` and changed `wl_seat` capabilities to pointer + keyboard (`1 | 2`), preventing mobile sites like `m.youtube.com` from entering touch-only mode and ignoring `wl_pointer` clicks.
+- **Built-in Switch self-updater (`manifest.txt`)**:
+  - Updated `.github/workflows/build.yml` to generate and attach `manifest.txt` (with `version`, `tag`, sizes, and SHA-256 checksums) to every GitHub Release so the Switch launcher can check and download updates directly from the console.
+
 ## [v2.0.14]
 
 ### Fixed

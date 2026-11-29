@@ -105,7 +105,8 @@ static uint32_t serial = 1;
 static uint32_t main_surface, output_id;
 static uint32_t touch_ids[MAX_SEATS], pointer_ids[MAX_SEATS], keyboard_ids[MAX_SEATS];
 static uint8_t pointer_entered[MAX_SEATS], keyboard_entered[MAX_SEATS];
-static uint32_t touch_id, pointer_id, pointer_inside;
+static uint32_t touch_id, pointer_id, pointer_inside, pointer_surface;
+static int pointer_dx, pointer_dy;
 static uint32_t keyboard_id, keyboard_inside;
 
 static void seat_add(uint32_t *arr, uint8_t *entered, uint32_t id)
@@ -468,6 +469,12 @@ void wl_surface_size(uint32_t surface, int width, int height)
 
 static void popup_gone(struct popup *p)
 {
+	if (pointer_id && pointer_inside && pointer_surface == p->surface) {
+		event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
+		pointer_inside = 0;
+		pointer_surface = 0;
+		pointer_dx = pointer_dy = 0;
+	}
 	free(p->pixels);
 	memset(p, 0, sizeof(*p));
 	compose();
@@ -624,7 +631,7 @@ static void bind_global(const uint32_t *w)
 		event(id, 0, "u", 1);   /* XRGB8888 */
 		break;
 	case T_SEAT:
-		event(id, 0, "u", 1 | 2 | 4);   /* a pointer, a keyboard and a touch screen */
+		event(id, 0, "u", 1 | 2);   /* pointer and keyboard (touch is translated to wl_pointer) */
 		if (version >= 2)
 			event(id, 1, "s", "seat0");
 		break;
@@ -1099,13 +1106,36 @@ static void press_key(uint32_t key, int shift, uint32_t ms)
 	}
 }
 
-/* The pointer on the window, as a mouse would come onto it. */
-static void pointer_enter(void)
+/* Ensure the pointer is entered on whichever surface (topmost popup or
+ * main_surface) lies under (pointer_x, pointer_y), using surface-local coords. */
+static int pointer_enter(void)
 {
-	if (pointer_id && !pointer_inside) {
-		pointer_inside = 1;
-		event(pointer_id, 0, "uuff", serial++, main_surface, pointer_x, pointer_y);
+	uint32_t surf = main_surface;
+	int dx = 0, dy = 0;
+
+	if (!pointer_id || !main_surface)
+		return 0;
+	for (int i = 0; i < MAX_POPUPS; i++) {
+		const struct popup *p = &popups[i];
+
+		if (p->id && p->width > 0 && pointer_x >= p->x && pointer_x < p->x + p->width &&
+		    pointer_y >= p->y && pointer_y < p->y + p->height) {
+			surf = p->surface;
+			dx = p->x;
+			dy = p->y;
+		}
 	}
+	pointer_dx = dx;
+	pointer_dy = dy;
+	if (!pointer_inside || pointer_surface != surf) {
+		if (pointer_inside && pointer_surface)
+			event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
+		pointer_inside = 1;
+		pointer_surface = surf;
+		event(pointer_id, 0, "uuff", serial++, surf, pointer_x - dx, pointer_y - dy);
+		return 1;
+	}
+	return 0;
 }
 
 static void pointer_frame(void)
@@ -1282,8 +1312,8 @@ static void pointer_to(int x, int y, uint32_t ms)
 {
 	pointer_x = x;
 	pointer_y = y;
-	pointer_enter();
-	event(pointer_id, 2, "uff", ms, x, y);
+	if (!pointer_enter())
+		event(pointer_id, 2, "uff", ms, x - pointer_dx, y - pointer_dy);
 }
 
 static void input(const struct cdp_input *in, uint32_t ms)
@@ -1367,6 +1397,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		if (pointer_id && f == 0) {
 			if (!touch_is_scroll) {
 				pointer_to(in->x, in->y, ms);
+				pointer_frame();
 				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
 				pointer_frame();
 				pending_touch_release_ns = host_now_ns() + 25000000ULL;
@@ -1438,6 +1469,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 	case CDP_BUTTON:
 		if (pointer_id) {
 			pointer_to(pointer_x, pointer_y, ms);
+			pointer_frame();
 			event(pointer_id, 3, "uuuu", serial++, ms, in->x, in->y);
 			pointer_frame();
 		}
@@ -1445,10 +1477,10 @@ static void input(const struct cdp_input *in, uint32_t ms)
 	case CDP_MOTION:
 		if (!pointer_id)
 			break;
-		pointer_enter();
 		if (locked_id && relative_id) {
 			uint64_t us = host_now_ns() / 1000;
 
+			pointer_enter();
 			event(relative_id, 0, "uuffff", (uint32_t)(us >> 32), (uint32_t)us, in->x, in->y,
 			      in->x, in->y);
 			pointer_frame();
@@ -1465,7 +1497,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			pointer_y = pointer_y < 0 ? 0 : pointer_y >= wl_height ? wl_height - 1 : pointer_y;
 			if (!last_motion_ns || now_ns - last_motion_ns >= 50000000ULL) {
 				last_motion_ns = now_ns;
-				event(pointer_id, 2, "uff", ms, pointer_x, pointer_y);
+				pointer_to(pointer_x, pointer_y, ms);
 				pointer_frame();
 			}
 		}

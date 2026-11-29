@@ -11,9 +11,11 @@
  * what the program imports (see build-chromium.sh); only what plays is here.
  */
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The host's (hostlib.c makes them): frames are two samples of 16 bits, and
  * a stream is the number the host gives it. */
@@ -31,6 +33,7 @@ struct pcm {
 	int configured, running;
 	unsigned channels;      /* the program's; the host gets two */
 	long id, rate, buffer, period;
+	int pfd[2];
 };
 
 int snd_pcm_open(struct pcm **pcm, const char *name, int stream, int mode)
@@ -48,6 +51,12 @@ int snd_pcm_open(struct pcm **pcm, const char *name, int stream, int mode)
 	if (!p)
 		return -ENOMEM;
 	p->id = -1;
+	p->rate = 48000;
+	p->channels = 2;
+	p->buffer = 4096;
+	p->period = 1024;
+	p->pfd[0] = p->pfd[1] = -1;
+	pipe(p->pfd);
 	*pcm = p;
 	return 0;
 }
@@ -56,6 +65,10 @@ int snd_pcm_close(struct pcm *pcm)
 {
 	if (pcm->configured)
 		gx_audio_stream_close(pcm->id);
+	if (pcm->pfd[0] >= 0)
+		close(pcm->pfd[0]);
+	if (pcm->pfd[1] >= 0)
+		close(pcm->pfd[1]);
 	free(pcm);
 	return 0;
 }
@@ -240,5 +253,169 @@ char *snd_device_name_get_hint(const void *hint, const char *id)
 int snd_device_name_free_hint(void **hints)
 {
 	free(hints);
+	return 0;
+}
+
+/* Additional ALSA functions required by Firefox's cubeb_alsa backend. */
+static int dummy_config_storage;
+void *snd_config = &dummy_config_storage;
+
+int snd_lib_error_set_handler(void *handler)
+{
+	(void)handler;
+	return 0;
+}
+
+int snd_config_copy(void **dst, void *src)
+{
+	(void)src;
+	*dst = &dummy_config_storage;
+	return 0;
+}
+
+int snd_config_delete(void *config)
+{
+	(void)config;
+	return 0;
+}
+
+int snd_config_search(void *config, const char *key, void **result)
+{
+	(void)config;
+	(void)key;
+	(void)result;
+	return -ENOENT;
+}
+
+int snd_config_search_definition(void *config, const char *base, const char *key, void **result)
+{
+	(void)config;
+	(void)base;
+	(void)key;
+	(void)result;
+	return -ENOENT;
+}
+
+int snd_config_add(void *config, void *leaf)
+{
+	(void)config;
+	(void)leaf;
+	return 0;
+}
+
+int snd_config_get_id(const void *config, const char **value)
+{
+	(void)config;
+	if (value)
+		*value = "default";
+	return 0;
+}
+
+int snd_config_get_string(const void *config, const char **value)
+{
+	(void)config;
+	if (value)
+		*value = "default";
+	return 0;
+}
+
+int snd_config_imake_integer(void **config, const char *key, const long value)
+{
+	(void)key;
+	(void)value;
+	if (config)
+		*config = &dummy_config_storage;
+	return 0;
+}
+
+int snd_pcm_open_lconf(struct pcm **pcm, const char *name, int stream, int mode, void *lconf)
+{
+	(void)lconf;
+	return snd_pcm_open(pcm, name, stream, mode);
+}
+
+int snd_pcm_nonblock(struct pcm *pcm, int nonblock)
+{
+	(void)pcm;
+	(void)nonblock;
+	return 0;
+}
+
+int snd_pcm_pause(struct pcm *pcm, int enable)
+{
+	pcm->running = !enable;
+	return 0;
+}
+
+long snd_pcm_frames_to_bytes(struct pcm *pcm, long frames)
+{
+	return frames * (long)(pcm->channels ? pcm->channels : 2) * 2;
+}
+
+unsigned long snd_pcm_hw_params_sizeof(void)
+{
+	return 64;
+}
+
+int snd_pcm_hw_params_any(struct pcm *pcm, void *params)
+{
+	(void)pcm;
+	(void)params;
+	return 0;
+}
+
+int snd_pcm_hw_params_get_channels_max(const void *params, unsigned int *val)
+{
+	(void)params;
+	if (val)
+		*val = 2;
+	return 0;
+}
+
+int snd_pcm_hw_params_set_rate_near(struct pcm *pcm, void *params, unsigned int *val, int *dir)
+{
+	(void)pcm;
+	(void)params;
+	if (val)
+		*val = 48000;
+	if (dir)
+		*dir = 0;
+	return 0;
+}
+
+int snd_pcm_hw_params_get_rate(const void *params, unsigned int *val, int *dir)
+{
+	(void)params;
+	if (val)
+		*val = 48000;
+	if (dir)
+		*dir = 0;
+	return 0;
+}
+
+int snd_pcm_poll_descriptors_count(struct pcm *pcm)
+{
+	(void)pcm;
+	return 1;
+}
+
+int snd_pcm_poll_descriptors(struct pcm *pcm, struct pollfd *pfds, unsigned int space)
+{
+	if (!space || !pfds)
+		return 0;
+	pfds[0].fd = pcm->pfd[1];
+	pfds[0].events = POLLOUT;
+	pfds[0].revents = 0;
+	return 1;
+}
+
+int snd_pcm_poll_descriptors_revents(struct pcm *pcm, struct pollfd *pfds, unsigned int nfds,
+				     unsigned short *revents)
+{
+	(void)pcm;
+	(void)pfds;
+	(void)nfds;
+	if (revents)
+		*revents = POLLOUT;
 	return 0;
 }

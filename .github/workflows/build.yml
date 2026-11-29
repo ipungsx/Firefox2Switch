@@ -61,6 +61,13 @@ jobs:
           NRO_SHA=$(sha256sum release-out/Firefox2Switch.nro | awk '{print $1}')
           IMG_SIZE=$(stat -c%s release-out/firefox-full.ext4)
           IMG_SHA=$(sha256sum release-out/firefox-full.ext4 | awk '{print $1}')
+          VERSION="${GITHUB_REF_NAME#v}"
+          {
+            echo "version=${VERSION}"
+            echo "tag=${GITHUB_REF_NAME}"
+            echo "file=Firefox2Switch.nro ${NRO_SIZE} ${NRO_SHA}"
+            echo "file=firefox-full.ext4 ${IMG_SIZE} ${IMG_SHA}"
+          } > release-out/manifest.txt
           CHANGELOG_SECTION=$(awk -v ver="## [${GITHUB_REF_NAME}]" '
             $0 == ver { found=1; next }
             /^## \[/ && found { exit }
@@ -77,7 +84,7 @@ jobs:
               echo ""
             fi
             echo "### Installation"
-            echo "1. Download \`Firefox2Switch.nro\` and \`firefox-full.ext4\` below."
+            echo "1. Download \`Firefox2Switch.nro\` and \`firefox-full.ext4\` below (or update directly from the Switch launcher)."
             echo "2. Copy both files to \`sdmc:/switch/Firefox2Switch/\`."
             echo "3. Launch via **Title Override** or a **39-bit Forwarder** created with **Sphaira** (\`X\` -> Install Forwarder -> Address Space: \`39-bit\` -> Create Forwarder)."
             echo ""
@@ -95,3 +102,4 @@ jobs:
           files: |
             release-out/Firefox2Switch.nro
             release-out/firefox-full.ext4
+            release-out/manifest.txt

@@ -189,6 +189,9 @@ pref("media.ffmpeg.low-latency.enabled", true);
 pref("media.ffvpx.enabled", true);
 pref("media.ffvpx.low-latency.enabled", true);
 pref("media.num-decode-threads", 1);
+pref("media.cubeb.backend", "alsa");
+pref("media.cubeb.sandbox", false);
+pref("dom.w3c_touch_events.enabled", 0);
 pref("media.autoplay.default", 5);
 pref("media.hardware-video-decoding.enabled", false);
 pref("media.navigator.enabled", false);
@@ -343,30 +346,53 @@ EOF
 	for bin in "$FIREFOX_BIN" "$FIREFOX_DIR/libxul.so" "$FIREFOX_DIR/libmozsqlite3.so"; do
 		[ -e "$bin" ] && aarch64-linux-gnu-readelf --dyn-syms -W "$bin" 2>/dev/null
 	done | awk '$7 == "UND" && $8 ~ /^snd_/ { sub(/ \([0-9]+\)$/, ""); print $8 }' | sort -u >"$A/imports"
-	# Fallback default ALSA symbols if libxul loads libasound dynamically via dlopen
-	if [ ! -s "$A/imports" ]; then
-		cat >"$A/imports" <<'EOF'
-snd_pcm_open@ALSA_0.9
-snd_pcm_close@ALSA_0.9
-snd_pcm_hw_params_malloc@ALSA_0.9
-snd_pcm_hw_params_free@ALSA_0.9
-snd_pcm_hw_params_any@ALSA_0.9
-snd_pcm_hw_params_set_access@ALSA_0.9
-snd_pcm_hw_params_set_format@ALSA_0.9
-snd_pcm_hw_params_set_channels@ALSA_0.9
-snd_pcm_hw_params_set_rate_near@ALSA_0.9.0rc4
-snd_pcm_hw_params@ALSA_0.9
-snd_pcm_prepare@ALSA_0.9
-snd_pcm_writei@ALSA_0.9
+	# Always include all ALSA symbols Firefox's cubeb_alsa loads via dlopen/dlsym
+	cat >>"$A/imports" <<'EOF'
+snd_config@ALSA_0.9
+snd_config_add@ALSA_0.9
+snd_config_copy@ALSA_0.9
+snd_config_delete@ALSA_0.9
+snd_config_get_id@ALSA_0.9
+snd_config_get_string@ALSA_0.9
+snd_config_imake_integer@ALSA_0.9
+snd_config_search@ALSA_0.9
+snd_config_search_definition@ALSA_0.9
+snd_lib_error_set_handler@ALSA_0.9
 snd_pcm_avail_update@ALSA_0.9
+snd_pcm_close@ALSA_0.9
 snd_pcm_delay@ALSA_0.9
-snd_pcm_drop@ALSA_0.9
 snd_pcm_drain@ALSA_0.9
+snd_pcm_drop@ALSA_0.9
+snd_pcm_frames_to_bytes@ALSA_0.9
+snd_pcm_get_params@ALSA_0.9
+snd_pcm_hw_params@ALSA_0.9
+snd_pcm_hw_params_any@ALSA_0.9
+snd_pcm_hw_params_free@ALSA_0.9
+snd_pcm_hw_params_get_channels_max@ALSA_0.9
+snd_pcm_hw_params_get_rate@ALSA_0.9
+snd_pcm_hw_params_malloc@ALSA_0.9
+snd_pcm_hw_params_set_access@ALSA_0.9
+snd_pcm_hw_params_set_channels@ALSA_0.9
+snd_pcm_hw_params_set_format@ALSA_0.9
+snd_pcm_hw_params_set_rate_near@ALSA_0.9
+snd_pcm_hw_params_sizeof@ALSA_0.9
+snd_pcm_nonblock@ALSA_0.9
+snd_pcm_open@ALSA_0.9
+snd_pcm_open_lconf@ALSA_0.9
+snd_pcm_pause@ALSA_0.9
+snd_pcm_poll_descriptors@ALSA_0.9
+snd_pcm_poll_descriptors_count@ALSA_0.9
+snd_pcm_poll_descriptors_revents@ALSA_0.9
+snd_pcm_prepare@ALSA_0.9
+snd_pcm_readi@ALSA_0.9
 snd_pcm_recover@ALSA_0.9
+snd_pcm_set_params@ALSA_0.9
+snd_pcm_start@ALSA_0.9
 snd_pcm_state@ALSA_0.9
+snd_pcm_writei@ALSA_0.9
 snd_strerror@ALSA_0.9
 EOF
-	fi
+	sort -u -o "$A/imports" "$A/imports"
 	echo 'GX_THUNK(gx_audio_stream_open) GX_THUNK(gx_audio_stream_write) GX_THUNK(gx_audio_stream_queued)
 GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"$A/host.list"
 	$CC -O2 -g -Wall -fPIC -c "$SRC/guest/asound.c" -o "$A/asound.o" || exit 1
@@ -381,6 +407,7 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 		"$A/imports" >"$A/versions"
 	$CC -shared -Wl,-soname,libasound.so.2 -Wl,--version-script="$A/versions" \
 		"$A/asound.o" "$A/host.o" "$A/rest.c" -o "$ROOT/lib/libasound.so.2" || exit 1
+	ln -sf libasound.so.2 "$ROOT/lib/libasound.so"
 
 	cp -rL /usr/share/fonts/truetype "$ROOT/usr/share/fonts/" || exit 1
 	cp -rL /etc/fonts "$ROOT/etc/" || exit 1
