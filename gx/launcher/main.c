@@ -1355,6 +1355,10 @@ static const struct {
 	{ 0, "Repository", "github.com/ipungsx/Firefox2Switch" },
 	{ 0, "Description", "Native Mozilla Firefox ESR browser for Nintendo Switch" },
 
+	{ 1, "Support", NULL },
+	{ 0, "Ko-fi", "https://ko-fi.com/ipungsx" },
+	{ 0, "Saweria", "https://saweria.co/ipungsx" },
+
 	{ 1, "Credits", NULL },
 	{ 0, "LKL + gx", "Adapted from shodowlo/chromium-nx & mnnobre/lkl-switch" },
 	{ 0, "Browser engine", "Mozilla Firefox ESR (Gecko, SpiderMonkey, WebRender)" },

@@ -2,6 +2,20 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.21]
+
+### Added
+- **Support links on the About page (`Settings -> About -> About Firefox2Switch`)**:
+  - Added Ko-fi (`https://ko-fi.com/ipungsx`) and Saweria (`https://saweria.co/ipungsx`) support links.
+- **Security & Legal hardening**:
+  - Restricted the LAN TCP log listener (port `6100`) to **Diagnostics** mode (`-p`) only.
+  - Added **Legal & Disclaimer** notices to `README.md` and tightened GitHub Actions release workflow permissions.
+
+### Fixed
+- **70-second startup freeze followed by `RunWatchdog` crash (`exited with code 11`) after Firefox self-exit (`code 0`)**:
+  - **Root cause**: When Firefox exited cleanly with code `0` during startup (for example, a one-time profile/compatibility migration restart that attempts `fork()` and exits `0`), `host_exit(0)` set `finished = 1` and put the guest main thread to sleep, while the Switch main loop in `gx/host_nx.c` only checked `quit_wanted` and `crashed`. The app stayed stuck on the loading screen for ~70 seconds until Firefox's background `RunWatchdog` thread timed out, generated a minidump, and exited with code `11`.
+  - Updated the main loop in `gx/host_nx.c` to exit cleanly as soon as `wayland && finished && !crashed` and added an atomic first-exit guard in `host_exit()` so background watchdog threads cannot turn a clean exit into a crash.
+
 ## [v2.0.20]
 
 ### Added

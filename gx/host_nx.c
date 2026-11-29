@@ -2118,13 +2118,17 @@ static void export_file(void);
 
 void host_exit(int code)
 {
-	export_file();
-	gmem_report();
-	host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
-	sync_log();
-	finished = 1;
-	if (code != 0 && !__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST) && !leaving)
-		crashed = 1;
+	static int exited;
+
+	if (!__atomic_exchange_n(&exited, 1, __ATOMIC_SEQ_CST)) {
+		export_file();
+		gmem_report();
+		host_log("\ngx: the program exited with code %d. Press + to quit.\n", code);
+		sync_log();
+		finished = 1;
+		if (code != 0 && !__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST) && !leaving)
+			crashed = 1;
+	}
 	/* Other guest threads are left alone: Horizon cannot stop them, and
 	 * quitting ends the whole process. */
 	for (;;)
@@ -6465,6 +6469,8 @@ int main(int argc, char **argv)
 		if (!wayland && (padGetButtonsDown(&pad) & HidNpadButton_Plus))
 			break;
 		if (__atomic_load_n(&quit_wanted, __ATOMIC_SEQ_CST))
+			break;
+		if (wayland && finished && !crashed)
 			break;
 		if (crashed) {
 			svcSleepThread(1000000000ULL);   /* what the others have to say */
