@@ -3423,6 +3423,12 @@ int gx_nx_signal(void *ctx_raw, uint64_t *frame, int signum)
 	uc.pc = orig_pc;
 	uc.pstate = ctx->pstate;
 
+	if (signum == 11) {
+		report_address("gx: sigsegv pc ", orig_pc);
+		report_address("gx: sigsegv lr ", ctx->lr);
+		host_log("  far %#lx\n", (unsigned long)ctx->far);
+		sync_log();
+	}
 	((void (*)(int, struct gx_siginfo *, struct gx_ucontext *))sa.sa_handler)(signum, &si, &uc);
 
 	__atomic_store_n(&sig_active[slot], 0, __ATOMIC_RELEASE);

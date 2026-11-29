@@ -348,6 +348,8 @@ pref("dom.serviceWorkers.enabled", false);
 pref("dom.indexedDB.enabled", false);
 pref("dom.push.enabled", false);
 pref("media.peerconnection.enabled", false);
+pref("media.cubeb.sandbox", false);
+pref("browser.formfill.enable", false);
 pref("media.gmp-provider.enabled", false);
 pref("media.eme.enabled", false);
 pref("media.gmp-gmpopenh264.enabled", false);

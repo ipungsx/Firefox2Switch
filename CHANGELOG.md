@@ -2,6 +2,15 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.23]
+
+### Fixed
+- **96-thread exhaustion (`0x10801`) and `Can't get cubeb context!` during YouTube video + audio playback**:
+  - **Root cause**: `media.cubeb.sandbox` defaulted to `true`, spawning 5 unnecessary `AudioIPC` threads (`AudioIPC Server/Client/Session RPC` + 2× `Callback`) in single-process mode and pushing total threads to Horizon OS's 96-thread ceiling during media playback.
+  - Set `media.cubeb.sandbox = false` (direct in-process ALSA/cubeb, freeing 5 threads) and `browser.formfill.enable = false` (freeing 1 `formhistory.sqlite` thread) in `gx/build-firefox.sh`.
+- **Missing fault address when Breakpad handles `SIGSEGV`**:
+  - Logged `pc`, `lr`, and `far` in `gx_nx_signal()` before invoking a guest `SIGSEGV` handler so crashes caught by Breakpad still record the exact faulting offset in `logs<N>.log`.
+
 ## [v2.0.22]
 
 ### Fixed
