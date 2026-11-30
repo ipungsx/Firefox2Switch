@@ -690,6 +690,24 @@ static void popup_reattach_children(uint32_t parent_surface, int32_t px, int32_t
 
 static void keyboard_focus(void);
 
+int wl_dirty_y0, wl_dirty_y1;
+static int dmg_any, dmg_y0, dmg_y1, was_covered;
+
+static void damage_add(int32_t y, int32_t h)
+{
+	int y0, y1;
+
+	if (h <= 0)
+		return;
+	y0 = y < 0 ? 0 : y;
+	y1 = y > 16384 - h ? 16384 : y + h;
+	if (!dmg_any || y0 < dmg_y0)
+		dmg_y0 = y0;
+	if (!dmg_any || y1 > dmg_y1)
+		dmg_y1 = y1;
+	dmg_any = 1;
+}
+
 /* Puts the screen together and shows it: the window, and the popups over it
  * in the order they came. Their pixels come with their colours already
  * multiplied by their opacity, which is how they are laid over. */
@@ -707,8 +725,21 @@ static void compose(void)
 	if (covered && !canvas)
 		canvas = malloc(WL_SCREEN_WIDTH * WL_SCREEN_HEIGHT * 4);
 	if (!covered || !canvas || buffer->width != WL_SCREEN_WIDTH || buffer->height != WL_SCREEN_HEIGHT) {
+		if (!covered && !was_covered && dmg_any) {
+			wl_dirty_y0 = dmg_y0;
+			wl_dirty_y1 = dmg_y1;
+		} else {
+			wl_dirty_y0 = 0;
+			wl_dirty_y1 = buffer->height;
+		}
+		was_covered = covered;
+		dmg_any = 0;
 		host_present(window, buffer->width, buffer->height, buffer->stride);
 	} else {
+		wl_dirty_y0 = 0;
+		wl_dirty_y1 = WL_SCREEN_HEIGHT;
+		was_covered = 1;
+		dmg_any = 0;
 		for (int y = 0; y < WL_SCREEN_HEIGHT; y++)
 			memcpy(canvas + (size_t)y * WL_SCREEN_WIDTH * 4, window + (size_t)y * buffer->stride,
 			       WL_SCREEN_WIDTH * 4);
@@ -1316,6 +1347,16 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		} else if (opcode == 1) {     /* attach */
 			o->pending = w[0];
 			o->attached = 1;
+		} else if ((opcode == 2 || opcode == 9) && words >= 4) {   /* damage / damage_buffer */
+			if (id == main_surface) {
+				int32_t dy = (int32_t)w[1], dh = (int32_t)w[3];
+
+				if (opcode == 2 && wl_scale > 1.01f) {
+					dy = (int32_t)(dy * wl_scale);
+					dh = (int32_t)(dh * wl_scale + 1.0f);
+				}
+				damage_add(dy, dh);
+			}
 		} else if (opcode == 3) {     /* frame */
 			if (callback_count < MAX_CALLBACKS)
 				callbacks[callback_count++] = w[0];

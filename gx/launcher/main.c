@@ -428,7 +428,8 @@ static struct {
 	int check_updates;   /* update.c, when the launcher starts */
 	int hires;           /* 1080p on a TV; not: gx's -l */
 	int hw_render;       /* hardware WebRender (GPU/EGL): gx's -G */
-} settings = { 0, 1, 1, { 0 }, 1, 1, 0 };
+	int lite_mode;       /* disable web fonts & extra preloads: gx's -L */
+} settings = { 0, 1, 1, { 0 }, 1, 1, 0, 0 };
 
 static void load_settings(void)
 {
@@ -456,6 +457,8 @@ static void load_settings(void)
 			settings.hires = !!atoi(v);
 		else if (!strcmp(line, "hw_render"))
 			settings.hw_render = !!atoi(v);
+		else if (!strcmp(line, "lite_mode"))
+			settings.lite_mode = !!atoi(v);
 		else if (!strncmp(line, "key_", 4))
 			for (int i = 0; i < GX_INPUTS; i++)
 				if (!strcmp(line + 4, gx_inputs[i].setting))
@@ -471,9 +474,9 @@ static void save_settings(void)
 
 	if (!f)
 		return;
-	fprintf(f, "diagnostics=%d\nasync_disk=%d\npriorities=%d\ncheck_updates=%d\nhires=%d\nhw_render=%d\n",
+	fprintf(f, "diagnostics=%d\nasync_disk=%d\npriorities=%d\ncheck_updates=%d\nhires=%d\nhw_render=%d\nlite_mode=%d\n",
 		settings.diagnostics, settings.async_disk, settings.priorities, settings.check_updates,
-		settings.hires, settings.hw_render);
+		settings.hires, settings.hw_render, settings.lite_mode);
 	for (int i = 0; i < GX_INPUTS; i++)
 		fprintf(f, "key_%s=%d\n", gx_inputs[i].setting, settings.keys[i]);
 	fclose(f);
@@ -562,6 +565,8 @@ static int launch(const char *url, int tv)
 		strcat(opts, "-l ");   /* 720p on a TV too */
 	if (settings.hw_render)
 		strcat(opts, "-G ");   /* hardware WebRender (GPU/EGL) */
+	if (settings.lite_mode)
+		strcat(opts, "-L ");   /* lite mode (no web fonts / extra preloads) */
 	if (go_mode)
 		snprintf(opts + strlen(opts), sizeof(opts) - strlen(opts), "-M%d ", go_mode);
 	if (go_portrait)
@@ -926,11 +931,11 @@ static void draw_home(void)
 }
 
 /* Settings: rows, some under a heading. */
-enum { S_KEYS, S_UPDATES, S_CHECK, S_HIRES, S_HWRENDER, S_DIAG, S_DISK, S_PRIO, S_CLEAR, S_EXPORT, S_IMPORT, S_RESET, S_ABOUT, ROWS };
+enum { S_KEYS, S_UPDATES, S_CHECK, S_HIRES, S_HWRENDER, S_LITE, S_DIAG, S_DISK, S_PRIO, S_CLEAR, S_EXPORT, S_IMPORT, S_RESET, S_ABOUT, ROWS };
 
 /* Where the rows are on the page of the settings, which is taller than the
  * screen: it scrolls so that the row with the focus is seen. */
-static const int settings_top[ROWS] = { 156, 288, 368, 500, 580, 712, 792, 872, 1004, 1084, 1164, 1244, 1376 };
+static const int settings_top[ROWS] = { 156, 288, 368, 500, 580, 660, 792, 872, 952, 1084, 1164, 1244, 1324, 1456 };
 static int settings_scroll;
 
 static int row_y(int i)
@@ -994,6 +999,8 @@ static void draw_settings(void)
 	switch_widget(1024, row_y(S_HIRES) + 21, settings.hires);
 	row(S_HWRENDER, "Hardware rendering", "GPU-accelerated WebRender (EGL); software is more stable");
 	switch_widget(1024, row_y(S_HWRENDER) + 21, settings.hw_render);
+	row(S_LITE, "Lite mode", "Disable web fonts, GIF animations & extra preloads");
+	switch_widget(1024, row_y(S_LITE) + 21, settings.lite_mode);
 
 	text(192, row_y(S_DIAG) - 14, 20, ACCENT, LEFT, "Advanced");
 	row(S_DIAG, "Diagnostics", "Profiler and network errors in switchfox.log");
@@ -2209,6 +2216,9 @@ static int activate(void)
 		break;
 	case S_HWRENDER:
 		settings.hw_render = !settings.hw_render;
+		break;
+	case S_LITE:
+		settings.lite_mode = !settings.lite_mode;
 		break;
 	case S_DIAG:
 		settings.diagnostics = !settings.diagnostics;

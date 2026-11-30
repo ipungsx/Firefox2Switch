@@ -1876,7 +1876,7 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	 * a few tabs with Discord's workers went past them: refused, its
 	 * pthread_create() failed and it ended. Its pools give back the
 	 * threads they no longer use: one of them is waited for, a while. */
-	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 50; tries++) {
+	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 160; tries++) {
 		if (!tries) {
 			static int dumped;
 			host_log("gx: no thread left (%d of them): waiting for one\n", count_threads());
@@ -2027,7 +2027,7 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 16 of Horizon OS's 96 threads for critical threads
+/* Reserve the top 18 of Horizon OS's 96 threads for critical threads
  * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink)
  * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
@@ -2035,7 +2035,7 @@ int host_thread_budget(int critical)
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 80;
+	return count_threads() < 78;
 }
 
 void host_thread_exit(void)
@@ -2284,6 +2284,7 @@ static void *gl_raw(const char *name)
 }
 
 static int hw_render;           /* -G: hardware WebRender (GPU/EGL) */
+static int lite_mode;           /* -L: disable web fonts & extra preloads */
 static void screen_release_for_guest(void);
 
 /* The screen, for glwin.c, which the console gives up. */
@@ -4096,9 +4097,7 @@ static void sw_composite_and_show(void)
 
 	if (!sw_has_frame || !screen_ready || sw_last_w <= 0 || sw_last_h <= 0)
 		return;
-	glClearColor(0.11f, 0.106f, 0.133f, 1.0f);
-	glClear(GL_COLOR_BUFFER_BIT);
-	/* Base browser page (already in screen_tex, zero memcpy!) */
+	/* Base browser page covers 100% of the viewport opaquely (no glClear needed). */
 	screen_draw_quad(screen_tex, 0, 0, sw_last_w, sw_last_h, sw_last_w, sw_last_h, 1);
 
 	/* + Overlay panel (uploaded only when its serial changes) */
@@ -4213,8 +4212,22 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 		screen_ready = 1;
 		wl_has_egl = 1;
 	}
+	int partial = sw_has_frame && sw_last_w == width && sw_last_h == height;
+	int y0 = 0, y1 = height;
+
+	if (partial && wl_dirty_y1 > wl_dirty_y0) {
+		y0 = wl_dirty_y0 < 0 ? 0 : wl_dirty_y0;
+		y1 = wl_dirty_y1 > height ? height : wl_dirty_y1;
+		if (y0 >= y1) {
+			y0 = 0;
+			y1 = height;
+		}
+	}
+	int rows = y1 - y0;
+	const uint8_t *src = pixels + (size_t)y0 * stride;
+
 	if (stride != width * 4) {
-		int need = width * height * 4;
+		int need = width * rows * 4;
 		if (need > room) {
 			free(packed);
 			room = need;
@@ -4222,15 +4235,15 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 		}
 		if (!packed)
 			return;
-		for (int y = 0; y < height; y++)
-			memcpy(packed + (size_t)y * width * 4, pixels + (size_t)y * stride, width * 4);
-		pixels = packed;
+		for (int y = 0; y < rows; y++)
+			memcpy(packed + (size_t)y * width * 4, src + (size_t)y * stride, width * 4);
+		src = packed;
 	}
 	glBindTexture(GL_TEXTURE_2D, screen_tex);
-	if (sw_has_frame && sw_last_w == width && sw_last_h == height)
-		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	if (partial)
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, width, rows, GL_RGBA, GL_UNSIGNED_BYTE, src);
 	else
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, src);
 	sw_last_w = width;
 	sw_last_h = height;
 	sw_has_frame = 1;
@@ -5835,15 +5848,29 @@ static void run(void *arg)
 			"user_pref(\"gfx.webrender.all\", false);\n"
 			"user_pref(\"layers.acceleration.force-enabled\", false);\n"
 			"user_pref(\"webgl.disabled\", true);\n";
+		static const char lite_prefs[] =
+			"user_pref(\"gfx.downloadable_fonts.enabled\", false);\n"
+			"user_pref(\"image.animation_mode\", \"none\");\n"
+			"user_pref(\"media.preload.default\", 1);\n"
+			"user_pref(\"media.preload.auto\", 1);\n";
+		static const char full_prefs[] =
+			"user_pref(\"gfx.downloadable_fonts.enabled\", true);\n"
+			"user_pref(\"image.animation_mode\", \"normal\");\n"
+			"user_pref(\"media.preload.default\", 2);\n"
+			"user_pref(\"media.preload.auto\", 3);\n";
 		const char *prefs = hw_render ? hw_prefs : sw_prefs;
+		const char *lprefs = lite_mode ? lite_prefs : full_prefs;
 		int ufd = lkl_sys_open("/root/user.js", LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0644);
 
 		if (ufd >= 0) {
 			lkl_sys_write(ufd, prefs, strlen(prefs));
+			lkl_sys_write(ufd, lprefs, strlen(lprefs));
 			lkl_sys_close(ufd);
 		}
 		wl_set_fps(hw_render ? 60 : 30);
-		host_log("gx: renderer: %s\n", hw_render ? "hardware WebRender (EGL/GPU)" : "software WebRender");
+		host_log("gx: renderer: %s%s\n",
+			 hw_render ? "hardware WebRender (EGL/GPU)" : "software WebRender",
+			 lite_mode ? " (lite mode)" : "");
 		system_title_bar();
 	}
 	if (cpu_count)
@@ -6343,6 +6370,7 @@ int main(int argc, char **argv)
 	 *   -A<l>,<t>,<r>,<b>  where the address bar is
 	 *   -l            720p on a TV too
 	 *   -G            hardware WebRender (GPU/EGL)
+	 *   -L            lite mode (no web fonts, no animated GIFs, less media preload)
 	 *   -p            diagnostics in the log; -t traces every syscall
 	 *   -x<letters>   experiments (b, h, p, d: see below) */
 	for (char *word = strtok(commands[choice], " "); word && guest_argc < MAX_ARGS;
@@ -6360,6 +6388,8 @@ int main(int argc, char **argv)
 			stay_720p = 1;   /* not 1080p on a TV: faster */
 		else if (!guest_argc && !strcmp(word, "-G"))
 			hw_render = 1;   /* hardware WebRender (GPU/EGL) */
+		else if (!guest_argc && !strcmp(word, "-L"))
+			lite_mode = 1;   /* disable web fonts, animated GIFs, extra media preload */
 		else if (!guest_argc && !strcmp(word, "-F"))
 			start_full_screen = 1;   /* a site of the launcher's, full screen */
 		else if (!guest_argc && !strncmp(word, "-M", 2))

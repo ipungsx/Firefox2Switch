@@ -56,6 +56,7 @@ void wl_set_portrait(int on);
  * wp_fractional_scale_v1, wl.c), and glwin.c lays them on a screen as
  * large. */
 extern float wl_scale;
+extern int wl_dirty_y0, wl_dirty_y1;
 void wl_set_screen(int width, int height);
 void wl_set_fps(int fps);
 int wl_portrait(void);
