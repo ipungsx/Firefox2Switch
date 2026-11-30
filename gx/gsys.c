@@ -332,12 +332,8 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 			pool_caller = 1;
 		} else if (strncmp(self->name, "MediaSu", 7) == 0 &&
 			   has_live_thread_prefix("MediaDe", 7) &&
-			   has_live_thread_prefix("MediaPD", 7)) {
-			pool_caller = 1;
-		} else if (strncmp(self->name, "MediaDe", 7) == 0 &&
 			   has_live_thread_prefix("MediaPD", 7) &&
-			   has_live_thread_prefix("MediaSu", 7) &&
-			   has_live_thread_prefix("MediaTimer", 10)) {
+			   has_live_thread_prefix("cubeb", 5)) {
 			pool_caller = 1;
 		} else if (strncmp(self->name, "Socket Thread", 13) == 0 &&
 			   has_live_thread_prefix("DNS Res", 7) &&

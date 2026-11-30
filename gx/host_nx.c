@@ -2661,20 +2661,17 @@ static void gl_tex_image_2d(GLenum target, GLint level, GLint internal, GLsizei 
 /* ---------- the processor's speed ---------- */
 
 /*
- * The console's processor goes about twice as fast in its boost mode (the
- * system's "fast load"), which throttles the GPU meanwhile: while the browser
- * starts (STARTUP_BOOST_NS at most) and while a page loads (PAGE_BOOST_NS at
- * most a page), which is mostly work for the processor, and not otherwise.
+ * Use the system's "fast load" boost only during the initial startup load
+ * from the launcher (STARTUP_BOOST_NS at most, ending as soon as the first
+ * frame appears), then leave the processor at its stock speed.
  */
 #define STARTUP_BOOST_NS 40000000000ULL
-#define PAGE_BOOST_NS 20000000000ULL
 
-static volatile u64 startup_until, page_until;   /* host_now_ns() */
+static volatile u64 startup_until;   /* host_now_ns() */
 
 /* A page loaded ends the start's boost too: the browser has started. */
 void host_busy(int on)
 {
-	page_until = on ? host_now_ns() + PAGE_BOOST_NS : 0;
 	if (!on)
 		startup_until = 0;
 }
@@ -2685,9 +2682,7 @@ static void boost_tick(void)
 {
 	static int boosted, broken;
 	u64 now = host_now_ns();
-	/* FastLoad boosts CPU to 1785 MHz but throttles GPU down to 76.8 MHz:
-	 * great for Software WebRender and startup, disastrous for Hardware WebRender. */
-	int want = !(hw_render && gl_swaps > 0) && (now < startup_until || now < page_until);
+	int want = !(hw_render && gl_swaps > 0) && now < startup_until;
 
 	if (broken || want == boosted)
 		return;
@@ -4195,10 +4190,9 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 	}
 	if (width <= 0 || height <= 0)
 		return;
-	/* Keep Switch CPU in FastLoad boost (1785 MHz, +75% speed) while Firefox
-	 * is actively rendering frames (Software WebRender is CPU-bound), dropping
-	 * back to 1020 MHz automatically after 15 s of idle. */
-	page_until = host_now_ns() + 15000000000ULL;
+	/* Initial load is done once the first frame arrives: return CPU to stock speed. */
+	if (startup_until)
+		startup_until = 0;
 	if (!wl_has_egl) {
 		if (screen_display != EGL_NO_DISPLAY) {
 			__atomic_store_n(&loader_handoff_req, 1, __ATOMIC_SEQ_CST);
@@ -5130,8 +5124,6 @@ static int poll_input(struct cdp_input *in)
 		for (int f = 0; f < WL_FINGERS; f++)
 			any |= fingers[f].used;
 		if (count) {
-			if (!hw_render)
-				page_until = host_now_ns() + 15000000000ULL;
 			cursor_hide(now);
 			/* A finger put down while the overlay is open is the
 			 * overlay's, and all of them until they are lifted. */
@@ -5188,8 +5180,6 @@ static int poll_input(struct cdp_input *in)
 		keyboard_poll();
 	padUpdate(&pad);
 	down = padGetButtonsDown(&pad);
-	if (down && !hw_render)
-		page_until = host_now_ns() + 15000000000ULL;
 	/* + opens the overlay (overlay.c), which has the pad until it closes;
 	 * held, in controller mode, where a short press is Start. */
 	if (wayland && !overlay_is_open() &&

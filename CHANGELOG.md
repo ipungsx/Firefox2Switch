@@ -2,6 +2,16 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.1.3]
+
+### Changed
+- **Stock CPU clock during browsing** (`gx/host_nx.c`):
+  - Restricted Horizon `ApmCpuBoostMode_FastLoad` strictly to the initial startup load from the launcher and immediately returned the CPU to stock speed (`ApmCpuBoostMode_Normal`) once the first browser frame appears, removing all runtime boost triggers on frame presentation, page loads, touch, and gamepad input.
+
+### Fixed
+- **Audio initialization crash (`cubeb_alsa.c:943` `SIGABRT`) on first video playback**:
+  - Removed `MediaDe~hine` from the non-critical worker-pool budget in `gx/gsys.c` so `alsa_init()` thread creation is never deferred with `-EAGAIN`, and required a live `cubeb` thread before deferring `MediaSu~sor`.
+
 ## [v2.1.2]
 
 ### Added
