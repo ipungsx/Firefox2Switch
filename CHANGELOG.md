@@ -2,6 +2,23 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.1.2]
+
+### Added
+- **Lite mode toggle in Launcher Settings** (`-L` flag, off by default):
+  - Disables downloadable web fonts (`gfx.downloadable_fonts.enabled = false`), GIF animations (`image.animation_mode = "none"`), and extra media preloads (`media.preload.default/auto = 1`) via `/root/user.js` for lighter, faster browsing, and cleanly restores defaults when turned back off.
+
+### Changed
+- **Lighter Software WebRender frame uploads**:
+  - Tracked `wl_surface.damage` / `damage_buffer` Y-bounds in `gx/wl.c` so `host_present()` in `gx/host_nx.c` uploads only changed rows via `glTexSubImage2D` instead of the full framebuffer on small UI updates, and removed the redundant `glClear()` before the opaque full-screen quad.
+- **Lighter Gecko memory & UI defaults** (`gx/build-firefox.sh`):
+  - Capped image surface cache (`image.mem.surfacecache.max_size_kb = 65536`, `min_expiration_ms = 15000`), tightened incremental GC slices to `5 ms`, disabled cosmetic/tab/fullscreen/download animations, and switched to compact UI density (`browser.uidensity = 1`).
+
+### Fixed
+- **Crash (`SIGSEGV` / `MOZ_CRASH`) after extended browsing/YouTube playback when hitting Horizon OS's 96-thread limit**:
+  - **Root cause**: Firefox truncates thread names over 15 characters with `~` (`DNS Res~ver`, `Indexed~IO`, `MediaPD~der`, `MediaDe~hine`), so the `pool_caller` checks in `gx/gsys.c` (`"DNS Resolver"`, `"IndexedDB IO"`, `"MediaPDe"`) never matched and allowed worker pools to consume all 96 threads.
+  - Fixed the truncated thread-name prefix checks in `gx/gsys.c`, reserved 18 of Horizon OS's 96 threads for critical threads in `gx/host_nx.c`, and extended `LimitReached (0x10801)` waiting in `start_thread()` from 5 s to 16 s so idle `nsThreadPool` workers (15 s timeout) can exit before failing a critical thread creation.
+
 ## [v2.1.1]
 
 ### Changed
