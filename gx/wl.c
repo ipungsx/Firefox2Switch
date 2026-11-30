@@ -26,7 +26,12 @@
 #define MAX_OBJECTS 4096
 #define MAX_POOLS 64
 #define MAX_CALLBACKS 16
-#define FRAME_NS 33333333ULL   /* 30 FPS page pacing (GPU cursor stays 60 FPS) */
+static uint64_t frame_ns = 33333333ULL;   /* 30 FPS in software, 60 FPS in hardware WebRender */
+
+void wl_set_fps(int fps)
+{
+	frame_ns = fps >= 60 ? 16666666ULL : 33333333ULL;
+}
 
 enum {
 	T_NONE, T_DISPLAY, T_REGISTRY, T_COMPOSITOR, T_SHM, T_POOL, T_BUFFER, T_SURFACE,
@@ -1068,6 +1073,7 @@ static void clip_step(uint64_t now)
 static uint32_t text_input_id, ti_entered, ti_purpose;
 static int ti_pending_enable, ti_enabled;
 static uint64_t last_click_ns, ti_open_at, last_ti_popup_ns;
+static char ti_pending_surr[512], ti_surrounding[512];
 
 /* The active top-level window has the keyboard as soon as there are both:
  * a visible secondary xdg_toplevel takes focus while open, returning to
@@ -1110,7 +1116,7 @@ static void keyboard_focus(void)
 /* Tells the client it may draw the next frame, at the pace of the screen. */
 static void frame_tick(uint64_t now)
 {
-	if (!callback_count || now - last_frame < FRAME_NS)
+	if (!callback_count || now - last_frame < frame_ns)
 		return;
 	last_frame = now;
 	for (int i = 0; i < callback_count; i++) {
@@ -1657,7 +1663,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		}
 		break;
 	case T_DATA_DEVICE:
-		if (opcode == 1) {            /* set_selection: something was copied */
+		if (opcode == 0) {            /* start_drag(source, origin, icon, serial): unsupported, cancel cleanly */
+			if (words >= 1 && w[0] && w[0] < MAX_OBJECTS &&
+			    objects[w[0]].type == T_DATA_SOURCE)
+				event(w[0], 2, "");   /* wl_data_source.cancelled */
+		} else if (opcode == 1) {     /* set_selection: something was copied */
 			if (selection && selection != w[0] && selection < MAX_OBJECTS &&
 			    objects[selection].type == T_DATA_SOURCE)
 				event(selection, 2, "");   /* cancelled */
@@ -1767,11 +1777,12 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 	case T_TEXT_INPUT_MANAGER:
 		if (opcode == 0) {
 			delete_id(id);
-		} else if (opcode == 1) {     /* get_text_input(new_id, seat) */
+		} else if (opcode == 1) {     /* get_text_input(new id, seat) */
 			create(w[0], T_TEXT_INPUT, o->version);
 			text_input_id = w[0];
 			ti_entered = 0;
 			ti_pending_enable = ti_enabled = 0;
+			ti_pending_surr[0] = ti_surrounding[0] = 0;
 			if (keyboard_surface) {
 				ti_entered = keyboard_surface;
 				event(text_input_id, 0, "u", keyboard_surface);   /* enter */
@@ -1783,6 +1794,7 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			if (id == text_input_id) {
 				text_input_id = ti_entered = 0;
 				ti_pending_enable = ti_enabled = 0;
+				ti_pending_surr[0] = ti_surrounding[0] = 0;
 				ti_open_at = 0;
 			}
 			delete_id(id);
@@ -1791,7 +1803,22 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		} else if (opcode == 2) {     /* disable */
 			ti_pending_enable = 0;
 			ti_enabled = 0;
+			ti_pending_surr[0] = ti_surrounding[0] = 0;
 			ti_open_at = 0;
+		} else if (opcode == 3 && words >= 2) {   /* set_surrounding_text(text, cursor, anchor) */
+			uint32_t slen = w[0];
+			size_t avail = (size_t)(words - 1) * 4;
+
+			if (slen > 0 && slen <= avail) {
+				size_t copy = slen - 1;
+
+				if (copy >= sizeof(ti_pending_surr))
+					copy = sizeof(ti_pending_surr) - 1;
+				memcpy(ti_pending_surr, &w[1], copy);
+				ti_pending_surr[copy] = 0;
+			} else {
+				ti_pending_surr[0] = 0;
+			}
 		} else if (opcode == 5) {     /* set_content_type(hint, purpose) */
 			if (words >= 2)
 				ti_purpose = w[1];
@@ -1800,7 +1827,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			int became_enabled = ti_pending_enable && !ti_enabled;
 
 			ti_enabled = ti_pending_enable;
-			if (ti_enabled && last_click_ns && now - last_click_ns < 1500000000ULL &&
+			if (ti_enabled)
+				memcpy(ti_surrounding, ti_pending_surr, sizeof(ti_surrounding));
+			else
+				ti_surrounding[0] = 0;
+			if (ti_enabled && !pointer_buttons && last_click_ns && now - last_click_ns < 1500000000ULL &&
 			    now - last_ti_popup_ns > 1200000000ULL && !ti_open_at &&
 			    (became_enabled || now - last_click_ns < 500000000ULL))
 				ti_open_at = now;
@@ -2392,6 +2423,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	case CDP_BUTTON:
 		if (pointer_id) {
+			static int btn_down_x, btn_down_y;
 			uint32_t bit = 1u << ((uint32_t)in->x & 31);
 
 			if (in->y) {
@@ -2399,10 +2431,17 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				pointer_to(pointer_x, pointer_y, ms);
 				pointer_frame();
 				popup_dismiss_grabbed(pointer_surface);
+				if (in->x == 0x110) {
+					btn_down_x = pointer_x;
+					btn_down_y = pointer_y;
+				}
 				pointer_buttons |= bit;
 				event(pointer_id, 3, "uuuu", serial++, ms, in->x, 1);
 				pointer_frame();
 			} else {
+				int dragged = in->x == 0x110 &&
+					      (abs(pointer_x - btn_down_x) > 12 || abs(pointer_y - btn_down_y) > 12);
+
 				pointer_to(pointer_x, pointer_y, ms);
 				pointer_frame();
 				event(pointer_id, 3, "uuuu", serial++, ms, in->x, 0);
@@ -2410,7 +2449,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				pointer_buttons &= ~bit;
 				if (!pointer_buttons && pointer_enter())
 					pointer_frame();
-				if (in->x == 0x110) {
+				if (in->x == 0x110 && !dragged) {
 					uint64_t now_click = host_now_ns();
 
 					last_click_ns = now_click;
@@ -2434,8 +2473,8 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			pointer_frame();
 		} else {
 			/* Update local cursor coords at 60fps for smooth GPU arrow,
-			 * but throttle Wayland motion events to ~20Hz so Firefox
-			 * does not freeze from 60 hover-recomputes/sec. */
+			 * but throttle Wayland motion events to ~40Hz so Firefox
+			 * does not freeze from excessive hover-recomputes. */
 			static uint64_t last_motion_ns;
 			uint64_t now_ns = host_now_ns();
 
@@ -2460,16 +2499,11 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		if (!cdp_activate())
 			press_key(28, 0, ms);
 		break;
-	case CDP_KEYBOARD: {
-		/* Y button: immediately open Switch on-screen keyboard and type into focused field. */
-		char buf[512] = "";
-		if (host_ask_text(buf, sizeof(buf)) && buf[0]) {
-			type_text(buf, ms);
-			press_key(28, 0, ms);
-			flush();
-		}
+	case CDP_KEYBOARD:
+		/* Y button: open Switch keyboard with current field text prefilled for editing. */
+		edit_is_address = (ti_purpose == 5);
+		edit_start();
 		break;
-	}
 	case CDP_ENTER:
 		press_key(28, 0, ms);
 		break;
@@ -2520,7 +2554,7 @@ static void leave(void)
  * clipboard, which is ours to read. A field that is empty, or that does not
  * let itself be copied (a password), simply gives nothing to start from.
  */
-#define EDIT_COPY_NS 250000000ULL   /* a copy takes 45 ms under qemu */
+#define EDIT_COPY_NS 500000000ULL   /* allow heavy JS pages (YouTube) time to copy */
 
 static int edit_pipe = -1;
 static uint64_t edit_since;
@@ -2528,18 +2562,31 @@ static uint32_t edit_changes;
 static struct cdp_input edited;
 static size_t edited_len;
 
+static void edit_finish(void);
+
 static void edit_start(void)
 {
 	uint32_t ms = (uint32_t)(host_now_ns() / 1000000);
 
 	if (edit_state != EDIT_IDLE)
 		return;
+	edited_len = 0;
+	press_control(30, ms);   /* A: select all */
+	/* Instant prefill from zwp_text_input_v3 surrounding text when available. */
+	if (ti_enabled && ti_surrounding[0]) {
+		size_t n = strlen(ti_surrounding);
+
+		if (n >= sizeof(edited.text))
+			n = sizeof(edited.text) - 1;
+		memcpy(edited.text, ti_surrounding, n);
+		edited_len = n;
+		edit_finish();
+		return;
+	}
 	edit_state = EDIT_COPYING;
 	edit_since = host_now_ns();
 	edit_changes = selection_changes;
-	edited_len = 0;
-	press_control(30, ms);   /* A: select all */
-	press_control(46, ms);   /* C: copy */
+	press_control(46, ms);   /* C: copy fallback */
 }
 
 /* The text is known (or there is none): over to the user. */
@@ -2552,10 +2599,14 @@ static void edit_finish(void)
 	edited.text[edited_len] = 0;
 	flush();
 	if (host_ask_text(edited.text, sizeof(edited.text))) {
-		type_text(edited.text, (uint32_t)(host_now_ns() / 1000000));
+		uint32_t ms = (uint32_t)(host_now_ns() / 1000000);
+
+		/* Re-select all before typing so edits always replace rather than append. */
+		press_control(30, ms);
+		type_text(edited.text, ms);
 		/* An address is typed to go there. */
 		if (edit_is_address) {
-			press_key(28, 0, (uint32_t)(host_now_ns() / 1000000));
+			press_key(28, 0, ms);
 			flush();
 			cdp_page(CDP_NAVIGATE);   /* and the keys are the page's again */
 		}
@@ -2700,14 +2751,14 @@ static void wl_thread(void *arg)
 			turn();
 		if (scale_now() != (int)(wl_scale * 120 + 0.5f))
 			rescale();
-		if (address_touched && now - address_touched > ADDRESS_FOCUS_NS) {
+		if (!pointer_buttons && address_touched && now - address_touched > ADDRESS_FOCUS_NS) {
 			address_touched = 0;
 			ti_open_at = 0;
 			last_click_ns = 0;
 			last_ti_popup_ns = now;
 			edit_is_address = 1;
 			edit_start();
-		} else if (ti_open_at && now - ti_open_at > 80000000ULL) {
+		} else if (!pointer_buttons && ti_open_at && now - ti_open_at > 80000000ULL) {
 			ti_open_at = 0;
 			last_click_ns = 0;
 			last_ti_popup_ns = now;
@@ -2725,6 +2776,7 @@ static void wl_thread(void *arg)
 		clip_step(now);
 		edit_step(now);
 		frame_tick(now);
+		host_present(NULL, 0, 0, 0);
 		if (__atomic_load_n(&close_wanted, __ATOMIC_SEQ_CST) && !closing_since) {
 			struct object *window = &objects[main_surface < MAX_OBJECTS ? main_surface : 0];
 

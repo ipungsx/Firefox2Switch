@@ -19,7 +19,7 @@ SwitchFox does **not** use the Nintendo Switch's built-in WebKit applet. Instead
 
 ## Installation
 
-1. Download **`SwitchFox.nro`** and **`switchfox.ext4`** from the latest [Releases](https://github.com/ipungsx/Firefox2Switch/releases/latest) page.
+1. Download **`SwitchFox.nro`** and **`switchfox.ext4`** from the latest [Releases](https://github.com/ipungsx/SwitchFox/releases/latest) page.
 2. Copy both files to your SD card at:
    ```text
    sdmc:/switch/SwitchFox/SwitchFox.nro

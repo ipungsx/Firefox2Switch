@@ -2,6 +2,24 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.1.1]
+
+### Changed
+- **Updated repository & auto-updater to `ipungsx/SwitchFox`**:
+  - Pointed `UPDATE_REPO` (`gx/launcher/update.h`), About screen (`gx/launcher/main.c`), and `README.md` directly to `github.com/ipungsx/SwitchFox` so in-app updates fetch from the renamed repository.
+  - Updated `gx/hostfs_nx.c` symlink/trash paths (`LINKS_FILE`, `TRASH_DIR`) to `/switch/SwitchFox/`.
+
+### Fixed
+- **Switch crash / BSOD when holding `A` on selected URL bar text**:
+  - **Root cause**: `update_repaint()` on the `main` thread previously called `sw_composite_and_show()` (`eglSwapBuffers`) directly without holding the EGL context while `wl_thread` owned `screen_context` and opened `swkbdShow()`, causing a cross-thread NVDRV/EGL crash. Dragging selected URL text also triggered unhandled Wayland `wl_data_device.start_drag`.
+  - Moved all Software WebRender cursor/overlay repaints onto `wl_thread` via an atomic `sw_repaint_needed` signal gated by `swkbd_open` in `gx/host_nx.c` and `gx/wl.c`.
+  - Immediately cancelled unsupported `wl_data_device.start_drag` requests in `gx/wl.c`, ignored `>12 px` drag-selects for auto-`swkbd`, and suppressed auto-`swkbd` while mouse buttons are held.
+- **Web text fields (e.g. YouTube search) losing existing value instead of prefilling on edit**:
+  - Captured `zwp_text_input_v3.set_surrounding_text` in `gx/wl.c` so `edit_start()` prefills `swkbd` immediately with the field's existing text (with a 500 ms `Ctrl+C` fallback for fields without surrounding text), re-selects all before typing on confirm so edits cleanly replace rather than append, and routed the `Y` button through `edit_start()`.
+- **Choppy pointer movement and 30 FPS cap in Hardware WebRender mode on Switch 1**:
+  - Enabled off-screen Pbuffer canvas (`CANVAS_APART 1`, with automatic fallback to `screen` and preserved Switch 1 portrait viewport) in `gx/glwin.c` and activated the dedicated 60 FPS `pointer_painter` thread on Switch 1 when Hardware WebRender is active (`gx/host_nx.c`, 0 extra threads in Software WebRender).
+  - Added `wl_set_fps()` in `gx/wl.c` / `gx/wl.h` to unlock 60 FPS Wayland frame pacing in Hardware WebRender while keeping Software WebRender at 30 FPS.
+
 ## [v2.1.0]
 
 ### Changed

@@ -4178,6 +4178,8 @@ void host_loading_tick(void)
 	eglSwapBuffers(screen_display, screen_surface);
 }
 
+static volatile int sw_repaint_needed, swkbd_open;
+
 /* The window of Firefox (wl.c): upload page texture once per Firefox frame, composite cursor/overlay on GPU. */
 void host_present(const uint8_t *pixels, int width, int height, int stride)
 {
@@ -4185,7 +4187,14 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 	static int room;
 	static int wl_has_egl;
 
-	if (window_surface != EGL_NO_SURFACE || width <= 0 || height <= 0)
+	if (window_surface != EGL_NO_SURFACE || __atomic_load_n(&swkbd_open, __ATOMIC_SEQ_CST))
+		return;
+	if (!pixels) {
+		if (wl_has_egl && sw_has_frame && __atomic_exchange_n(&sw_repaint_needed, 0, __ATOMIC_SEQ_CST))
+			sw_composite_and_show();
+		return;
+	}
+	if (width <= 0 || height <= 0)
 		return;
 	/* Keep Switch CPU in FastLoad boost (1785 MHz, +75% speed) while Firefox
 	 * is actively rendering frames (Software WebRender is CPU-bound), dropping
@@ -4225,6 +4234,7 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 	sw_last_w = width;
 	sw_last_h = height;
 	sw_has_frame = 1;
+	__atomic_store_n(&sw_repaint_needed, 0, __ATOMIC_SEQ_CST);
 	sw_composite_and_show();
 }
 
@@ -4294,9 +4304,14 @@ static void tv_screen(void)
 int host_ask_text(char *text, size_t room)
 {
 	char initial[512];
+	int ok;
 
 	snprintf(initial, sizeof(initial), "%s", text);
-	return ask_text("Text", initial, text, room);
+	__atomic_store_n(&swkbd_open, 1, __ATOMIC_SEQ_CST);
+	ok = ask_text("Text", initial, text, room);
+	__atomic_store_n(&swkbd_open, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&sw_repaint_needed, 1, __ATOMIC_SEQ_CST);
+	return ok;
 }
 
 /* What host_input() still has to give, when one look at the pad makes more
@@ -4904,7 +4919,6 @@ static void browser_sticks(PadState *pad, u64 now)
  * the overlay, or the pointer moving (cdp_repaint()); and for a while after
  * the console went into its dock or out of it, when the screen is made
  * again and shows nothing until it is drawn on (tv_screen()). */
-#ifdef __SWITCH2__
 /*
  * The pointer shown at the pace it moves whatever the page does: drawn over
  * the page's last picture by a thread of ours (glwin_repaint()) when the
@@ -4912,11 +4926,8 @@ static void browser_sticks(PadState *pad, u64 now)
  * only, it went at the pace of the page, which was a slow one while a page
  * loaded or ran a lot of script. The overlay the same way.
  */
-/* Looked at every 4 ms; a picture when nothing was shown for 10 (ours or
- * the guest's): at 60 a second the guest's carry the pointer, slower and
- * ours go between them. Waiting 20 ms after the guest's, it was late. */
-#define POINTER_TICK_NS 4000000ULL
-#define POINTER_LATE_NS 10000000ULL
+#define POINTER_TICK_NS 8000000ULL
+#define POINTER_LATE_NS 16000000ULL
 
 static volatile int painter_works;   /* glwin_repaint() has shown the screen */
 
@@ -4939,6 +4950,8 @@ static void pointer_painter(void *arg)
 			report = now_ns;
 		}
 		svcSleepThread(POINTER_TICK_NS);
+		if (__atomic_load_n(&swkbd_open, __ATOMIC_SEQ_CST))
+			continue;
 		if ((moved == shown && !open) || now_ns - gl_last_ns < POINTER_LATE_NS ||
 		    now_ns - ours < POINTER_LATE_NS)
 			continue;
@@ -4975,7 +4988,6 @@ static void pointer_painter_start(void)
 	know_thread(thread.handle, "pointer");
 	threadStart(&thread);
 }
-#endif
 
 static void update_repaint(u64 now)
 {
@@ -4983,12 +4995,12 @@ static void update_repaint(u64 now)
 	int ours = overlay_is_open() || (cursor_moved && armTicksToNs(now - cursor_moved) < 500000000ULL);
 	int want = (screen_changed && armTicksToNs(now - screen_changed) < 2000000000ULL);
 
-#ifdef __SWITCH2__
-	pointer_painter_start();
+	/* Start the dedicated 60 FPS GPU cursor/overlay painter only in Hardware WebRender. */
+	if (hw_render && window_surface != EGL_NO_SURFACE)
+		pointer_painter_start();
 	/* Shown by our thread: the page need not be drawn for it. */
 	if (painter_works)
 		ours = 0;
-#endif
 	want |= ours;
 	if (want != on) {
 		cdp_repaint(want);
@@ -5012,7 +5024,7 @@ static void update_repaint(u64 now)
 			prev_ov = ov;
 			prev_ser = ser;
 			last_sw_draw = now;
-			sw_composite_and_show();
+			__atomic_store_n(&sw_repaint_needed, 1, __ATOMIC_SEQ_CST);
 		}
 	}
 }
@@ -5830,6 +5842,7 @@ static void run(void *arg)
 			lkl_sys_write(ufd, prefs, strlen(prefs));
 			lkl_sys_close(ufd);
 		}
+		wl_set_fps(hw_render ? 60 : 30);
 		host_log("gx: renderer: %s\n", hw_render ? "hardware WebRender (EGL/GPU)" : "software WebRender");
 		system_title_bar();
 	}

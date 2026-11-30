@@ -385,11 +385,10 @@ static void draw_picture(unsigned *texture_slot, unsigned *serial_slot, unsigned
  * host turning what is shown of it. On the guest's thread that draws, in
  * the middle of its eglSwapBuffers(): what the guest had current on the old
  * screen is to be the new one. */
-#ifdef __SWITCH2__
+/* Separate off-screen canvas lets pointer_painter() repaint the cursor and
+ * overlay at 60 FPS independently of page frames (falls back to screen if
+ * the driver refuses Pbuffer surfaces). */
 #define CANVAS_APART 1
-#else
-#define CANVAS_APART 0
-#endif
 
 static void make_canvas(void *dpy, void *config)
 {
@@ -456,17 +455,21 @@ static void compose(void)
 	 * top as it is held flat (gl_screen()); the picture is turned there,
 	 * its top to the left. A TV shows no picture the console turns
 	 * itself, and one taller than it. */
-	if (screen_portrait && CANVAS_APART) {
+#ifdef __SWITCH2__
+	if (screen_portrait) {
 		/* The screen is as the console is held flat (1920 x 1080), the
 		 * window drawn in it turned the same way. */
 		Viewport(0, 0, screen_h, screen_w);
 		Uniform4f(turn, 0, -1, 1, 0);
-	} else if (screen_portrait) {
+	} else {
+#else
+	if (screen_portrait) {
 		int side = screen_h > screen_w ? screen_h : screen_w;
 
 		Viewport(0, side - screen_w, screen_h, screen_w);
 		Uniform4f(turn, 0, -1, 1, 0);
 	} else {
+#endif
 		Viewport(0, 0, screen_w, screen_h);
 		Uniform4f(turn, 1, 0, 0, 1);
 	}

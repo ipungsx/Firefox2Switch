@@ -28,8 +28,8 @@
 #include <string.h>
 #include "gx.h"
 
-#define LINKS_FILE "/switch/Firefox2Switch/.gx-links"
-#define TRASH_DIR "/switch/Firefox2Switch/.gx-trash"
+#define LINKS_FILE "/switch/SwitchFox/.gx-links"
+#define TRASH_DIR "/switch/SwitchFox/.gx-trash"
 #define PATH_LEN FS_MAX_PATH
 
 /* As in the kernel's fs/hostfs/hostfs.h. */

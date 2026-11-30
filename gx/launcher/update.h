@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define UPDATE_REPO "ipungsx/Firefox2Switch"
+#define UPDATE_REPO "ipungsx/SwitchFox"
 #define UPDATE_IMAGE "switchfox.ext4"
 #ifdef __SWITCH2__
 #define UPDATE_PROGRAM "SwitchFox2.nro"

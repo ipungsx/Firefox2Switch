@@ -57,6 +57,7 @@ void wl_set_portrait(int on);
  * large. */
 extern float wl_scale;
 void wl_set_screen(int width, int height);
+void wl_set_fps(int fps);
 int wl_portrait(void);
 
 /* What the host provides, called from the one thread of wl.c, together with

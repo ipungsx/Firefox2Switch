@@ -1457,7 +1457,7 @@ static const struct {
 	{ 1, "SwitchFox", NULL },
 	{ 0, "Version", GX_VERSION },
 	{ 0, "Author", "ipungsx" },
-	{ 0, "Repository", "github.com/ipungsx/Firefox2Switch" },
+	{ 0, "Repository", "github.com/ipungsx/SwitchFox" },
 	{ 0, "Description", "Native Gecko/WebRender browser for Nintendo Switch" },
 
 	{ 1, "Support", NULL },

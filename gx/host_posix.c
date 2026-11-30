@@ -871,6 +871,8 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 	char path[1024];
 	FILE *f;
 
+	if (!pixels || width <= 0 || height <= 0)
+		return;
 	count++;
 	if (!dir || (count > 40 && count % 20))
 		return;
