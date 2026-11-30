@@ -305,6 +305,50 @@ print(f"Patched libxul.so IProtocol::ChannelSend NULL guard at {hex(cs_va)}")
 
 open(path, "wb").write(data)
 PY
+	# Suppress the non-dismissible "The security sandbox is disabled" banner in single-process Switch mode
+	python3 - "$ROOT/usr/lib/firefox-esr/omni.ja" <<'PY' || exit 1
+import struct, sys, zipfile, zlib
+
+omni = sys.argv[1]
+with zipfile.ZipFile(omni, "r") as zf:
+    info = zf.getinfo("modules/SandboxUtils.sys.mjs")
+    assert info.compress_type == 0, f"expected STORED SandboxUtils.sys.mjs, got {info.compress_type}"
+    old_bytes = zf.read(info.filename)
+    old_crc = info.CRC
+    lh_pos = info.header_offset
+
+needle = b"if (sandboxSettings.effectiveContentSandboxLevel === 0) {"
+repl   = b"if (false) {                                             "
+assert len(needle) == len(repl) and needle in old_bytes, "SandboxUtils check not found"
+new_bytes = old_bytes.replace(needle, repl, 1)
+new_crc = zlib.crc32(new_bytes) & 0xffffffff
+
+blob = bytearray(open(omni, "rb").read())
+pos = blob.find(old_bytes)
+assert pos != -1 and blob.find(old_bytes, pos + 1) == -1
+blob[pos:pos + len(old_bytes)] = new_bytes
+assert blob[lh_pos:lh_pos + 4] == b"PK\x03\x04" and struct.unpack_from("<I", blob, lh_pos + 14)[0] == old_crc
+struct.pack_into("<I", blob, lh_pos + 14, new_crc)
+
+fn_bytes = info.filename.encode("utf-8")
+cd_hits = 0
+idx = 0
+while True:
+    c = blob.find(b"PK\x01\x02", idx)
+    if c == -1:
+        break
+    fn_len = struct.unpack_from("<H", blob, c + 28)[0]
+    if blob[c + 46:c + 46 + fn_len] == fn_bytes and struct.unpack_from("<I", blob, c + 16)[0] == old_crc:
+        struct.pack_into("<I", blob, c + 16, new_crc)
+        cd_hits += 1
+    idx = c + 4
+assert cd_hits == 1, f"expected 1 CD header, got {cd_hits}"
+open(omni, "wb").write(blob)
+
+with zipfile.ZipFile(omni, "r") as zchk:
+    assert zchk.testzip() is None, "omni.ja CRC check failed"
+print("Patched omni.ja SandboxUtils.sys.mjs (disabled sandbox warning banner)")
+PY
 	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref" "$ROOT/etc/firefox-esr"
 	cat >"$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" <<'EOF'
 // Firefox2Switch: single-process (non-e10s, non-Fission) & low-memory config for Nintendo Switch (LKL + gx)
@@ -443,14 +487,16 @@ pref("ui.prefersReducedMotion", 1);
 pref("dom.maxHardwareConcurrency", 1);
 pref("dom.workers.maxPerDomain.chrome", 1);
 pref("javascript.options.helper_thread_count", 1);
+pref("security.sandbox.warn_unprivileged_namespaces", false);
 pref("media.av1.enabled", false);
 pref("media.ffmpeg.enabled", true);
-pref("media.ffmpeg.low-latency.enabled", true);
+pref("media.ffmpeg.low-latency.enabled", false);
 pref("media.ffvpx.enabled", true);
-pref("media.ffvpx.low-latency.enabled", true);
+pref("media.ffvpx.low-latency.enabled", false);
 pref("media.num-decode-threads", 1);
 pref("media.cubeb.backend", "alsa");
-pref("media.cubeb.sandbox", false);
+pref("media.cache_size", 65536);
+pref("media.memory_cache_max_size", 32768);
 pref("dom.w3c_touch_events.enabled", 0);
 pref("media.autoplay.default", 5);
 pref("media.hardware-video-decoding.enabled", false);
@@ -460,7 +506,7 @@ pref("media.webspeech.recognition.enable", false);
 pref("gfx.canvas.accelerated", false);
 pref("layout.css.backdrop-filter.enabled", false);
 pref("browser.cache.memory.capacity", 98304);
-pref("browser.cache.memory.max_entry_size", 16384);
+pref("browser.cache.memory.max_entry_size", 32768);
 pref("image.mem.decode_bytes_at_a_time", 262144);
 pref("image.mem.discardable", true);
 pref("nglayout.initialpaint.delay", 0);
@@ -510,8 +556,6 @@ pref("browser.ml.chat.enabled", false);
 pref("browser.ml.linkPreview.enabled", false);
 pref("extensions.ml.enabled", false);
 pref("network.http.rcwn.enabled", false);
-// Use Firefox for Android Mobile User-Agent so YouTube/Google serve lightweight mobile layouts
-pref("general.useragent.override", "Mozilla/5.0 (Android 14; Mobile; rv:153.0) Gecko/153.0 Firefox/153.0");
 pref("ui.systemUsesDarkTheme", 1);
 EOF
 	cp "$ROOT/usr/lib/firefox-esr/defaults/pref/firefox2switch.js" "$ROOT/etc/firefox-esr/firefox-esr.js"
@@ -712,10 +756,10 @@ EOF
 		xkbcli compile-keymap --layout us >"$ROOT/usr/share/gx/keymap.xkb" || exit 1
 	fi
 	cat >"$ROOT/usr/share/gx/page.html" <<'EOF'
-<!doctype html><html><head><title>Firefox2Switch Test</title>
-<style>body{background:#1C1B22;color:#FBFBFE;font:36px sans-serif;padding:40px}
-.box{width:380px;height:110px;background:linear-gradient(90deg,#FF7139,#9059FF);border-radius:18px;margin:20px 0}</style></head>
-<body><h1>Firefox2Switch (Gecko Native)</h1><div class="box"></div><p id="js"></p>
+<!doctype html><html><head><title>SwitchFox Test</title>
+<style>body{background:#0B0D18;color:#FBFBFE;font:36px sans-serif;padding:40px}
+.box{width:380px;height:110px;background:linear-gradient(90deg,#FF8A4C,#9059FF);border-radius:18px;margin:20px 0}</style></head>
+<body><h1>SwitchFox (Gecko Native)</h1><div class="box"></div><p id="js"></p>
 <script>document.getElementById("js").textContent = "SpiderMonkey JS OK: " + navigator.userAgent;</script>
 </body></html>
 EOF

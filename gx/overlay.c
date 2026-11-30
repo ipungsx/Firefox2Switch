@@ -352,7 +352,7 @@ static void draw(void)
 
 	begin_picture();
 	rrect(x, y, PANEL_W, h, 28, SURFACE);
-	text(x + 44, y + 54, 30, TEXT, LEFT, "Firefox2Switch");
+	text(x + 44, y + 54, 30, TEXT, LEFT, "SwitchFox");
 
 	row(R_FULL_SCREEN, "Full screen", full_screen ? "The page fills the screen" : "With the address bar");
 	switch_widget(x + PANEL_W - 44 - 64, row_y(R_FULL_SCREEN) + 11, full_screen);
@@ -377,8 +377,8 @@ static void draw(void)
 		rrect(bx, by, 110, 36, 18, on ? ACCENT : BUTTON);
 		text(bx + 55, by + 25, 20, on ? ACCENT_DARK : TEXT, CENTER, i ? "Paste" : "Copy");
 	}
-	row(R_QUIT, "Leave", FIRST_QUIT_BUTTON ? "Close Firefox2Switch" :
-			     W < 900 ? "To the launcher, or close" : "Back to the launcher, or close Firefox2Switch");
+	row(R_QUIT, "Leave", FIRST_QUIT_BUTTON ? "Close SwitchFox" :
+			     W < 900 ? "To the launcher, or close" : "Back to the launcher, or close SwitchFox");
 	for (int i = FIRST_QUIT_BUTTON; i < 2; i++) {
 		int bx = x + PANEL_W - 44 - (2 - i) * 120 + 10, by = row_y(R_QUIT) + 12;
 		int on = focus == R_QUIT && quit_focus == i;
@@ -502,7 +502,7 @@ static struct entry {
 	long long size;
 } entries[MAX_ENTRIES];
 static int entry_count, pick_focus, pick_scroll;
-static char pick_dir[768] = "sdmc:/switch/Firefox2Switch/Downloads", picked[1024];
+static char pick_dir[768] = "sdmc:/switch/SwitchFox/Downloads", picked[1024];
 
 static int at_root(void)
 {

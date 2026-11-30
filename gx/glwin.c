@@ -82,6 +82,8 @@ struct window {
 	uint32_t id;
 	int32_t width, height;
 	unsigned texture;              /* its picture, once it has presented one */
+	int32_t tex_w, tex_h;
+	int tex_opaque;
 	int drawn;
 };
 
@@ -120,6 +122,7 @@ static void (*DeleteTextures)(int32_t, const unsigned *);
 static void (*BindTexture)(unsigned, unsigned);
 static void (*TexParameteri)(unsigned, unsigned, int32_t);
 static void (*CopyTexImage2D)(unsigned, int32_t, unsigned, int32_t, int32_t, int32_t, int32_t, int32_t);
+static void (*CopyTexSubImage2D)(unsigned, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
 static void (*TexImage2D)(unsigned, int32_t, int32_t, int32_t, int32_t, int32_t, unsigned, unsigned, const void *);
 static void (*Enable)(unsigned);
 static void (*Disable)(unsigned);
@@ -156,7 +159,8 @@ static int find_functions(void)
 		{ "glViewport", &Viewport }, { "glClearColor", &ClearColor }, { "glClear", &Clear }, { "glFinish", &Finish },
 		{ "glGenTextures", &GenTextures }, { "glDeleteTextures", &DeleteTextures },
 		{ "glBindTexture", &BindTexture }, { "glTexParameteri", &TexParameteri },
-		{ "glCopyTexImage2D", &CopyTexImage2D }, { "glTexImage2D", &TexImage2D }, { "glEnable", &Enable }, { "glDisable", &Disable },
+		{ "glCopyTexImage2D", &CopyTexImage2D },
+		{ "glTexImage2D", &TexImage2D }, { "glEnable", &Enable }, { "glDisable", &Disable },
 		{ "glBlendFunc", &BlendFunc }, { "glCreateProgram", &CreateProgram },
 		{ "glCreateShader", &CreateShader }, { "glShaderSource", &ShaderSource },
 		{ "glCompileShader", &CompileShader }, { "glAttachShader", &AttachShader },
@@ -181,6 +185,8 @@ static int find_functions(void)
 		void *fn = host->symbol("eglSwapInterval");
 
 		memcpy(&SwapInterval, &fn, sizeof(fn));
+		fn = host->symbol("glCopyTexSubImage2D");
+		memcpy(&CopyTexSubImage2D, &fn, sizeof(fn));
 	}
 	return 0;
 }
@@ -266,6 +272,9 @@ static int prepare(void *dpy, void *config)
  * shadow), without if it has not. */
 static void keep(struct window *w)
 {
+	int need_alloc = !w->texture || !w->drawn || w->tex_w != w->width ||
+			 w->tex_h != w->height || w->tex_opaque != opaque;
+
 	if (!w->texture) {
 		GenTextures(1, &w->texture);
 		BindTexture(GL_TEXTURE_2D, w->texture);
@@ -275,6 +284,11 @@ static void keep(struct window *w)
 		TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
 	BindTexture(GL_TEXTURE_2D, w->texture);
+	if (!need_alloc && CopyTexSubImage2D) {
+		CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w->width, w->height);
+		w->drawn = 1;
+		return;
+	}
 	while (GlError())
 		;
 	if (!opaque) {
@@ -286,6 +300,9 @@ static void keep(struct window *w)
 	}
 	if (opaque)
 		CopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w->width, w->height, 0);
+	w->tex_w = w->width;
+	w->tex_h = w->height;
+	w->tex_opaque = opaque;
 	w->drawn = 1;
 }
 
@@ -488,6 +505,8 @@ static void present(void *dpy, struct window *presented, unsigned gone)
 	lock(1);
 	last_dpy = dpy;
 	if (!prepare(dpy, NULL)) {
+		int direct = 0;
+
 		if (presented) {
 			/* What it drew is in the canvas, which may not be the screen. */
 			if (canvas && canvas != screen)
@@ -506,13 +525,33 @@ static void present(void *dpy, struct window *presented, unsigned gone)
 			lock(0);
 			return;
 		}
-		compose();
-#if CANVAS_APART
+		/* Fast path: when landscape and canvas == screen and the full-screen main
+		 * window just rendered with no visible popups, screen already holds it;
+		 * only composite cursor/overlay on top without clearing & re-blitting. */
+		if (!screen_portrait && canvas == screen && presented &&
+		    presented->width == screen_w && presented->height == screen_h) {
+			int32_t px = 0, py = 0;
+
+			if (!presented->guest || wl_surface_place(presented->id, &px, &py) == 1) {
+				direct = 1;
+				for (int i = 0; i < MAX_WINDOWS; i++)
+					if (windows[i].used && windows[i].drawn && windows[i].guest &&
+					    wl_surface_place(windows[i].id, &px, &py) >= 2) {
+						direct = 0;
+						break;
+					}
+			}
+		}
+		if (direct) {
+			Viewport(0, 0, screen_w, screen_h);
+			Uniform4f(turn, 1, 0, 0, 1);
+			draw_overlay();
+		} else {
+			compose();
+		}
 		{
-			/* A picture shown at the next refresh, the newer one in
-			 * place of one still waiting (OunceVK's MAILBOX), not
-			 * behind it in a queue of two (FIFO): the pointer was
-			 * that much late. The guest's pace is wl.c's frames. */
+			/* A picture shown without queueing behind VSync: wl.c already paces
+			 * frames cleanly at 60 Hz, so SwapInterval(1) double-blocks. */
 			static void *interval_of;
 
 			if (SwapInterval && interval_of != screen) {
@@ -521,7 +560,6 @@ static void present(void *dpy, struct window *presented, unsigned gone)
 					 SwapInterval(dpy, 0) ? "yes" : "refused");
 			}
 		}
-#endif
 		if (host->presented)
 			host->presented(dpy, screen);
 		if (!SwapBuffers(dpy, screen)) {
@@ -624,16 +662,20 @@ void *glwin_create(void *dpy, void *config, void *guest_window)
 int glwin_swap(void *dpy, void *surface)
 {
 	struct window *w = window_of(surface);
+	int32_t x = 0, y = 0;
+	int place;
 
 	if (!w)
 		return -1;
 	measure(w);
+	place = w->guest ? wl_surface_place(w->id, &x, &y) : 1;
 	if (gx_trace) {
-		int x = 0, y = 0, place = wl_surface_place(w->id, &x, &y);
-
 		host_log("gx: gl: wl_surface %u presents %dx%d, place %d at %d,%d\n", w->id, w->width,
 			 w->height, place, x, y);
 	}
+	/* Skip hidden/unmapped probe surfaces (e.g. 16x16 WebGL dummy wl_surfaces). */
+	if (place == 0)
+		return 1;
 	/* A popup that is drawn this way has no picture of the other kind to
 	 * give wl.c its size, which it needs to tell what a finger is on. */
 	wl_surface_size(w->id, (int)(w->width / wl_scale + 0.5f), (int)(w->height / wl_scale + 0.5f));
@@ -645,16 +687,18 @@ int glwin_destroy(void *dpy, void *surface)
 {
 	struct window *w = window_of(surface);
 	unsigned texture;
+	int was_drawn;
 
 	if (!w)
 		return -1;
 	/* What it showed is taken off the screen by drawing the rest again. */
 	host_log("gx: gl: the window surface for wl_surface %u is gone\n", w->id);
 	texture = w->texture;
+	was_drawn = w->drawn;
 	if (current == w)
 		current = NULL;
 	memset(w, 0, sizeof(*w));
-	if (ready)
+	if (ready && (was_drawn || texture))
 		present(dpy, NULL, texture);
 	return 1;
 }

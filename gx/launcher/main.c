@@ -31,7 +31,7 @@
 
 #define W 1280
 #define H 720
-#define APP_DIR "sdmc:/switch/Firefox2Switch"
+#define APP_DIR "sdmc:/switch/SwitchFox"
 #define SELF APP_DIR "/" UPDATE_PROGRAM
 
 /* The browser's command line, as gx has it (host_nx.c). */
@@ -70,10 +70,11 @@ static const float scale = (float)SCALE_NUM / SCALE_DEN;
 #define C_G(c) (((c) >> 8) & 0xFF)
 #define C_B(c) (((c) >> 16) & 0xFF)
 
-static const u32 BG_TOP = RGB(0x1A, 0x1D, 0x26), BG_BOTTOM = RGB(0x0E, 0x10, 0x15);
-static const u32 SURFACE = RGB(0x24, 0x28, 0x33), SURFACE_HI = RGB(0x2E, 0x33, 0x40);
-static const u32 TEXT = RGB(0xE8, 0xEA, 0xF0), TEXT_DIM = RGB(0x9A, 0xA0, 0xAE);
-static const u32 ACCENT = RGB(0x8A, 0xB4, 0xF8), ACCENT_DARK = RGB(0x1F, 0x3B, 0x63);
+static const u32 BG_TOP = RGB(0x0B, 0x0D, 0x18), BG_BOTTOM = RGB(0x09, 0x0B, 0x14);
+static const u32 SURFACE = RGB(0x1B, 0x1E, 0x30), SURFACE_HI = RGB(0x28, 0x2C, 0x46);
+static const u32 TEXT = RGB(0xF2, 0xF4, 0xFA), TEXT_DIM = RGB(0x9C, 0xA4, 0xBD);
+static const u32 ACCENT = RGB(0xFF, 0x8A, 0x4C), ACCENT_DARK = RGB(0x22, 0x11, 0x08);
+static u32 *bg_cache;
 
 /* A pixel of the screen. */
 static inline void blend_px(int x, int y, u32 c, int a)
@@ -99,17 +100,64 @@ static inline void blend(int x, int y, u32 c, int a)
 			blend_px(px, py, c, a);
 }
 
+static inline int clamp_byte(float v)
+{
+	return v <= 0.0f ? 0 : v >= 255.0f ? 255 : (int)v;
+}
+
+/* Pre-render the ambient aurora gradient once for smooth 60 FPS blits. */
+static void background_init(void)
+{
+	if (bg_cache)
+		return;
+	bg_cache = malloc((size_t)PW * PH * sizeof(u32));
+	if (!bg_cache)
+		return;
+	for (int y = 0; y < PH; y++) {
+		float v = (float)y / (float)(PH - 1);
+		float v1 = (v - 0.16f) / 0.56f;
+		float v2 = (v - 0.22f) / 0.54f;
+		float v3 = (v - 0.96f) / 0.42f;
+		u32 *row = &bg_cache[(size_t)y * PW];
+
+		for (int x = 0; x < PW; x++) {
+			float u = (float)x / (float)(PW - 1);
+			float diag = 0.6f * u + 0.4f * v;
+			float u1 = (u - 0.14f) / 0.46f;
+			float u2 = (u - 0.86f) / 0.48f;
+			float u3 = (u - 0.50f) / 0.58f;
+			float w1 = expf(-(u1 * u1 + v1 * v1) * 1.9f);   /* warm fox amber-coral glow */
+			float w2 = expf(-(u2 * u2 + v2 * v2) * 1.8f);   /* royal violet-magenta glow */
+			float w3 = expf(-(u3 * u3 + v3 * v3) * 2.0f);   /* electric sapphire-cyan glow */
+			float dither = (float)(((x * 3 + y * 5) & 3) * 0.25f - 0.375f);
+			float r = 10.0f + 10.0f * (1.0f - v) + 68.0f * w1 + 36.0f * w2 + 8.0f * w3 + dither;
+			float g = 12.0f + 7.0f * (1.0f - diag) + 26.0f * w1 + 14.0f * w2 + 34.0f * w3 + dither;
+			float b = 24.0f + 18.0f * (1.0f - v) + 14.0f * w1 + 64.0f * w2 + 54.0f * w3 + dither;
+
+			row[x] = RGB(clamp_byte(r), clamp_byte(g), clamp_byte(b));
+		}
+	}
+}
+
 static void background_band(int y0, int y1)
 {
-	for (int y = PX(y0); y < PX(y1); y++) {
-		int t = y * 255 / (PH - 1);
-		u32 c = RGB((C_R(BG_TOP) * (255 - t) + C_R(BG_BOTTOM) * t) / 255,
-			    (C_G(BG_TOP) * (255 - t) + C_G(BG_BOTTOM) * t) / 255,
-			    (C_B(BG_TOP) * (255 - t) + C_B(BG_BOTTOM) * t) / 255);
-		u32 *row = &fbuf[y * fstride];
+	int py0 = PX(y0), py1 = PX(y1);
+
+	if (py0 < 0)
+		py0 = 0;
+	if (py1 > PH)
+		py1 = PH;
+	background_init();
+	if (bg_cache) {
+		for (int y = py0; y < py1; y++)
+			memcpy(&fbuf[(size_t)y * fstride], &bg_cache[(size_t)y * PW], (size_t)PW * sizeof(u32));
+		return;
+	}
+	for (int y = py0; y < py1; y++) {
+		u32 *row = &fbuf[(size_t)y * fstride];
 
 		for (int x = 0; x < PW; x++)
-			row[x] = c;
+			row[x] = BG_TOP;
 	}
 }
 
@@ -118,8 +166,8 @@ static void background(void)
 	background_band(0, H);
 }
 
-/* A rectangle with round corners, edges smoothed. In units; drawn in pixels. */
-static void rrect(int x, int y, int w, int h, int r, u32 c)
+/* A translucent rectangle with round corners, edges smoothed. In units; drawn in pixels. */
+static void rrect_alpha(int x, int y, int w, int h, int r, u32 c, int alpha)
 {
 	/* The pixels it covers, its corners as much larger. */
 	w = PX(x + w) - PX(x);
@@ -135,7 +183,7 @@ static void rrect(int x, int y, int w, int h, int r, u32 c)
 		for (int i = 0; i < w; i++) {
 			int dx = i < r ? r - i : i >= w - r ? i - (w - r - 1) : 0;
 			int dy = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0;
-			int a = 255;
+			int a = alpha;
 
 			if (dx && dy) {
 				float d = sqrtf((float)((dx - 0.5f) * (dx - 0.5f) + (dy - 0.5f) * (dy - 0.5f)));
@@ -143,11 +191,16 @@ static void rrect(int x, int y, int w, int h, int r, u32 c)
 				if (d > r)
 					continue;
 				if (d > r - 1)
-					a = (int)((r - d) * 255);
+					a = (int)((r - d) * alpha);
 			}
 			blend_px(x + i, y + j, c, a);
 		}
 	}
+}
+
+static void rrect(int x, int y, int w, int h, int r, u32 c)
+{
+	rrect_alpha(x, y, w, h, r, c, 255);
 }
 
 /* In units; drawn in pixels. */
@@ -570,7 +623,7 @@ enum { DIALOG_NONE, DIALOG_CLEAR, DIALOG_DELETE, DIALOG_DELETE_SITE, DIALOG_IMPO
 /* Export and import (Settings, Data): the profile, the settings and the
  * sites, copied to a folder of the SD card or back. */
 #define BACKUP_DIR APP_DIR "/Backup"
-#define BACKUP_SHOWN "/switch/Firefox2Switch/Backup"
+#define BACKUP_SHOWN "/switch/SwitchFox/Backup"
 
 /* Lists that scroll follow the focus, unless a finger moved them (main()). */
 static int follow_focus = 1;
@@ -659,22 +712,26 @@ static void status_bar(void)
 struct spot { int x, y, w, h; };
 
 #define APPS 8
+#define HOME_COLS 4
 enum { APP_CHROMIUM, APP_YOUTUBE, APP_SITES, APP_GITHUB, APP_DOWNLOADS, APP_HELP, APP_CHROMIUM_SETTINGS,
        APP_SETTINGS };
-static const char *app_names[APPS] = { "Firefox", "YouTube", "My sites", "GitHub", "Downloads", "Help",
-				       "Firefox settings", "Settings" };
-#define SPAN 156
+static const char *app_names[APPS] = { "Browser", "YouTube", "My sites", "GitHub", "Downloads", "Help",
+				       "Web prefs", "Settings" };
+static const char *app_subs[APPS] = { "Open the web", "Watch videos", "Saved bookmarks", "Project repo",
+				      "Saved files", "Controls guide", "Engine config", "App & updates" };
 
 static struct spot home_spot(int i)
 {
 	if (i == 0)
-		return (struct spot){ 240, 300, 800, 72 };
-	int x0 = W / 2 - APPS * SPAN / 2;
+		return (struct spot){ 96, 186, 1088, 66 };
+	int idx = i - 1;
+	int col = idx % HOME_COLS;
+	int row = idx / HOME_COLS;
 
-	return (struct spot){ x0 + (i - 1) * SPAN + 8, 440, 140, 170 };
+	return (struct spot){ 96 + col * 277, 284 + row * 180, 256, 160 };
 }
 
-static void gear(int cx, int cy, float s, u32 color, u32 hole)
+static void gear(float cx, float cy, float s, u32 color, u32 hole)
 {
 	for (int k = 0; k < 8; k++) {
 		float a = k * (float)M_PI / 4;
@@ -686,94 +743,121 @@ static void gear(int cx, int cy, float s, u32 color, u32 hole)
 	circle(cx, cy, 9 * s, hole);
 }
 
-static void draw_app_icon(int i, int cx, int cy)
+static void draw_logo(float cx, float cy, float rad)
+{
+	if (!have_icon) {
+		circle(cx, cy, rad, ACCENT);
+		return;
+	}
+	float pcx = cx * scale, pcy = cy * scale, r = rad * scale;
+
+	for (int py = (int)(pcy - r - 1); py <= (int)(pcy + r + 1); py++) {
+		for (int px = (int)(pcx - r - 1); px <= (int)(pcx + r + 1); px++) {
+			float fx = px + 0.5f - pcx, fy = py + 0.5f - pcy;
+			float d = sqrtf(fx * fx + fy * fy);
+
+			if (d >= r + 0.5f)
+				continue;
+			float sx = (fx / (2.0f * r) + 0.5f) * (ICON_PX - 1);
+			float sy = (fy / (2.0f * r) + 0.5f) * (ICON_PX - 1);
+
+			if (sx < 0.0f)
+				sx = 0.0f;
+			else if (sx > ICON_PX - 1)
+				sx = (float)(ICON_PX - 1);
+			if (sy < 0.0f)
+				sy = 0.0f;
+			else if (sy > ICON_PX - 1)
+				sy = (float)(ICON_PX - 1);
+			int x0 = (int)sx, y0 = (int)sy;
+			int x1 = x0 + 1 < ICON_PX ? x0 + 1 : x0;
+			int y1 = y0 + 1 < ICON_PX ? y0 + 1 : y0;
+			float tx = sx - x0, ty = sy - y0;
+			u32 c00 = icon[y0 * ICON_PX + x0], c10 = icon[y0 * ICON_PX + x1];
+			u32 c01 = icon[y1 * ICON_PX + x0], c11 = icon[y1 * ICON_PX + x1];
+			float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+			float w01 = (1.0f - tx) * ty, w11 = tx * ty;
+			u32 col = RGB((int)(C_R(c00) * w00 + C_R(c10) * w10 + C_R(c01) * w01 + C_R(c11) * w11),
+				      (int)(C_G(c00) * w00 + C_G(c10) * w10 + C_G(c01) * w01 + C_G(c11) * w11),
+				      (int)(C_B(c00) * w00 + C_B(c10) * w10 + C_B(c01) * w01 + C_B(c11) * w11));
+
+			blend_px(px, py, col, d < r - 0.5f ? 255 : (int)((r + 0.5f - d) * 255));
+		}
+	}
+}
+
+static void draw_app_icon(int i, int cx, int cy, float k)
 {
 	switch (i) {
-	case APP_SITES: {   /* My sites: orange, a white star */
+	case APP_SITES: {   /* My sites: amber-gold circle, white star */
 		float px[10], py[10];
 
-		circle(cx, cy, 50, RGB(0xF2, 0x99, 0x1F));
-		/* A star of five points: ten corners, out and in by turns. */
-		for (int k = 0; k < 10; k++) {
-			float a = -(float)M_PI / 2 + k * (float)M_PI / 5, r = k % 2 ? 11.5f : 27;
+		circle(cx, cy, 50 * k, RGB(0xF2, 0x99, 0x1F));
+		for (int n = 0; n < 10; n++) {
+			float a = -(float)M_PI / 2 + n * (float)M_PI / 5, r = (n % 2 ? 11.5f : 27.0f) * k;
 
-			/* In pixels. */
-			px[k] = (cx + cosf(a) * r) * scale;
-			py[k] = (cy + 3 + sinf(a) * r) * scale;
+			px[n] = (cx + cosf(a) * r) * scale;
+			py[n] = (cy + 3 * k + sinf(a) * r) * scale;
 		}
-		for (int y = PX(cy - 28); y <= PX(cy + 30); y++)
-			for (int x = PX(cx - 28); x <= PX(cx + 28); x++) {
+		for (int y = (int)((cy - 28 * k) * scale); y <= (int)((cy + 30 * k) * scale); y++)
+			for (int x = (int)((cx - 28 * k) * scale); x <= (int)((cx + 28 * k) * scale); x++) {
 				int in = 0;
 
-				for (int k = 0, j = 9; k < 10; j = k++)
-					if ((py[k] > y + 0.5f) != (py[j] > y + 0.5f) &&
-					    x + 0.5f < px[k] + (y + 0.5f - py[k]) * (px[j] - px[k]) / (py[j] - py[k]))
+				for (int n = 0, j = 9; n < 10; j = n++)
+					if ((py[n] > y + 0.5f) != (py[j] > y + 0.5f) &&
+					    x + 0.5f < px[n] + (y + 0.5f - py[n]) * (px[j] - px[n]) / (py[j] - py[n]))
 						in = !in;
 				if (in)
 					blend_px(x, y, TEXT, 255);
 			}
 		break;
 	}
-	case APP_HELP:   /* Help: teal, a question mark */
-		circle(cx, cy, 50, RGB(0x12, 0x8C, 0x7E));
-		text(cx, cy + 20, 58, TEXT, CENTER, "?");
+	case APP_HELP:   /* Help: teal circle, question mark */
+		circle(cx, cy, 50 * k, RGB(0x14, 0x96, 0x88));
+		text(cx, cy + (int)(20 * k), (int)(58 * k), TEXT, CENTER, "?");
 		break;
-	case APP_GITHUB: {   /* GitHub: dark, a branch of white */
-		u32 dark = RGB(0x24, 0x29, 0x2F);
+	case APP_GITHUB: {   /* GitHub: dark slate circle, git branch */
+		u32 dark = RGB(0x2B, 0x31, 0x42);
 
-		circle(cx, cy, 50, dark);
-		line(cx - 12, cy - 22, cx - 12, cy + 22, 6, TEXT);
-		line(cx + 14, cy - 10, cx - 12, cy + 12, 6, TEXT);
-		circle(cx - 12, cy - 22, 9, TEXT);
-		circle(cx - 12, cy - 22, 4, dark);
-		circle(cx - 12, cy + 24, 9, TEXT);
-		circle(cx - 12, cy + 24, 4, dark);
-		circle(cx + 14, cy - 14, 9, TEXT);
-		circle(cx + 14, cy - 14, 4, dark);
+		circle(cx, cy, 50 * k, dark);
+		line(cx - 12 * k, cy - 22 * k, cx - 12 * k, cy + 22 * k, 6 * k, TEXT);
+		line(cx + 14 * k, cy - 10 * k, cx - 12 * k, cy + 12 * k, 6 * k, TEXT);
+		circle(cx - 12 * k, cy - 22 * k, 9 * k, TEXT);
+		circle(cx - 12 * k, cy - 22 * k, 4 * k, dark);
+		circle(cx - 12 * k, cy + 24 * k, 9 * k, TEXT);
+		circle(cx - 12 * k, cy + 24 * k, 4 * k, dark);
+		circle(cx + 14 * k, cy - 14 * k, 9 * k, TEXT);
+		circle(cx + 14 * k, cy - 14 * k, 4 * k, dark);
 		break;
 	}
-	case APP_DOWNLOADS:   /* Downloads: blue, an arrow down onto a line */
-		circle(cx, cy, 50, RGB(0x1A, 0x73, 0xE8));
-		line(cx, cy - 24, cx, cy + 10, 7, TEXT);
-		line(cx - 15, cy - 4, cx, cy + 12, 7, TEXT);
-		line(cx + 15, cy - 4, cx, cy + 12, 7, TEXT);
-		line(cx - 20, cy + 26, cx + 20, cy + 26, 6, TEXT);
+	case APP_DOWNLOADS:   /* Downloads: sapphire blue, arrow down */
+		circle(cx, cy, 50 * k, RGB(0x24, 0x7B, 0xF0));
+		line(cx, cy - 24 * k, cx, cy + 10 * k, 7 * k, TEXT);
+		line(cx - 15 * k, cy - 4 * k, cx, cy + 12 * k, 7 * k, TEXT);
+		line(cx + 15 * k, cy - 4 * k, cx, cy + 12 * k, 7 * k, TEXT);
+		line(cx - 20 * k, cy + 26 * k, cx + 20 * k, cy + 26 * k, 6 * k, TEXT);
 		break;
-	case APP_CHROMIUM_SETTINGS:   /* Chromium's settings: its icon, a gear on it */
-		draw_app_icon(APP_CHROMIUM, cx, cy);
-		circle(cx + 32, cy + 32, 24, RGB(0x5F, 0x63, 0x68));
-		gear(cx + 32, cy + 32, 0.6f, TEXT, RGB(0x5F, 0x63, 0x68));
+	case APP_CHROMIUM_SETTINGS:   /* Web prefs: SwitchFox logo with gear badge */
+		draw_app_icon(APP_CHROMIUM, cx, cy, k);
+		circle(cx + 30 * k, cy + 30 * k, 23 * k, RGB(0x4E, 0x54, 0x6E));
+		gear(cx + 30 * k, cy + 30 * k, 0.56f * k, TEXT, RGB(0x4E, 0x54, 0x6E));
 		break;
-	case 0:   /* Chromium: the app's own icon, round */
-		if (have_icon) {
-			/* In pixels, round, its edge smoothed. */
-			float r = 50 * scale;
+	case 0:   /* Browser: SwitchFox circular logo */
+		draw_logo(cx, cy, 50 * k);
+		break;
+	case 1: {   /* YouTube: crimson circle, white play triangle */
+		float s = k * scale;
 
-			for (int y = 0; y < ICON_PX; y++)
-				for (int x = 0; x < ICON_PX; x++) {
-					float d = sqrtf((x - ICON_PX / 2 + 0.5f) * (x - ICON_PX / 2 + 0.5f) +
-							(y - ICON_PX / 2 + 0.5f) * (y - ICON_PX / 2 + 0.5f));
-
-					if (d < r + 0.5f)
-						blend_px(PX(cx) - ICON_PX / 2 + x, PX(cy) - ICON_PX / 2 + y,
-							 icon[y * ICON_PX + x],
-							 d < r - 0.5f ? 255 : (int)((r + 0.5f - d) * 255));
-				}
-		} else {
-			circle(cx, cy, 50, ACCENT);
-		}
-		break;
-	case 1:   /* YouTube: red, a white triangle */
-		circle(cx, cy, 50, RGB(0xFF, 0x00, 0x00));
-		/* The triangle, 32 wide and 36 high, pointing right; in pixels. */
-		for (int y = (int)(-18 * scale); y <= (int)(18 * scale); y++)
-			for (int x = (int)(-12 * scale); x <= (int)(20 * scale); x++)
-				if (fabsf((float)y) <= 18 * scale * (1 - (x + 12 * scale) / (32 * scale)))
+		circle(cx, cy, 50 * k, RGB(0xF0, 0x20, 0x28));
+		for (int y = (int)(-18 * s); y <= (int)(18 * s); y++)
+			for (int x = (int)(-12 * s); x <= (int)(20 * s); x++)
+				if (fabsf((float)y) <= 18 * s * (1 - (x + 12 * s) / (32 * s)))
 					blend_px(PX(cx) + x, PX(cy) + y, RGB(0xFF, 0xFF, 0xFF), 255);
 		break;
-	case APP_SETTINGS:   /* Settings: a gear */
-		circle(cx, cy, 50, RGB(0x5F, 0x63, 0x68));
-		gear(cx, cy, 1, TEXT, RGB(0x5F, 0x63, 0x68));
+	}
+	case APP_SETTINGS:   /* Settings: twilight violet-slate gear */
+		circle(cx, cy, 50 * k, RGB(0x5B, 0x5E, 0x7A));
+		gear(cx, cy, k, TEXT, RGB(0x5B, 0x5E, 0x7A));
 		break;
 	}
 }
@@ -785,38 +869,59 @@ static void draw_home(void)
 	static const char *days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 	static const char *months[] = { "January", "February", "March", "April", "May", "June", "July",
 					"August", "September", "October", "November", "December" };
-	char s[64];
+	char s[64], ver[32];
 
-	/* The clock, as Android's home screen has. */
+	/* Hero brand header (left) + sleek clock/date (right). */
+	circle(132, 108, 37, ACCENT);
+	draw_logo(132, 108, 34);
+	int tw = text(184, 114, 44, TEXT, LEFT, "SwitchFox");
+
+	snprintf(ver, sizeof(ver), "v%s", GX_VERSION);
+	int vw = text_width(ver, 17) + 22;
+
+	rrect_alpha(184 + tw + 16, 85, vw, 28, 14, ACCENT, 44);
+	text(184 + tw + 16 + vw / 2, 105, 17, ACCENT, CENTER, ver);
+	text(186, 144, 19, TEXT_DIM, LEFT, "Native Web Browser for Nintendo Switch");
+
 	snprintf(s, sizeof(s), "%02d:%02d", tm->tm_hour, tm->tm_min);
-	text(W / 2, 190, 110, TEXT, CENTER, s);
+	text(1184, 116, 62, TEXT, RIGHT, s);
 	snprintf(s, sizeof(s), "%s, %s %d", days[tm->tm_wday], months[tm->tm_mon], tm->tm_mday);
-	text(W / 2, 240, 28, TEXT_DIM, CENTER, s);
+	text(1184, 145, 19, TEXT_DIM, RIGHT, s);
 
-	/* The search bar. */
+	/* Frosted-glass search bar. */
 	struct spot b = home_spot(0);
 
-	if (focus == 0)
-		rrect(b.x - 4, b.y - 4, b.w + 8, b.h + 8, (b.h + 8) / 2, ACCENT);
-	rrect(b.x, b.y, b.w, b.h, b.h / 2, SURFACE_HI);
-	circle(b.x + 44, b.y + 32, 12, TEXT_DIM);
-	circle(b.x + 44, b.y + 32, 8, SURFACE_HI);
-	line(b.x + 52, b.y + 40, b.x + 62, b.y + 50, 5, TEXT_DIM);
-	text(b.x + 84, b.y + 46, 26, TEXT_DIM, LEFT, "Search or type a web address");
+	if (focus == 0) {
+		rrect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, (b.h + 6) / 2, ACCENT);
+		rrect_alpha(b.x, b.y, b.w, b.h, b.h / 2, SURFACE_HI, 236);
+	} else {
+		rrect_alpha(b.x - 1, b.y - 1, b.w + 2, b.h + 2, b.h / 2 + 1, RGB(0xFF, 0xFF, 0xFF), 36);
+		rrect_alpha(b.x, b.y, b.w, b.h, b.h / 2, SURFACE, 188);
+	}
+	u32 mag = focus == 0 ? ACCENT : TEXT_DIM;
 
-	/* The apps. */
+	circle(b.x + 38, b.y + 30, 11, mag);
+	circle(b.x + 38, b.y + 30, 7, focus == 0 ? SURFACE_HI : SURFACE);
+	line(b.x + 46, b.y + 38, b.x + 55, b.y + 47, 4.5f, mag);
+	text(b.x + 76, b.y + 42, 23, focus == 0 ? TEXT : TEXT_DIM, LEFT, "Search the web or enter an address...");
+	text(b.x + b.w - 28, b.y + 40, 18, focus == 0 ? ACCENT : TEXT_DIM, RIGHT, "A  Search");
+
+	/* 2x4 frosted-glass app cards. */
 	for (int i = 0; i < APPS; i++) {
 		struct spot a = home_spot(i + 1);
-		int cx = a.x + a.w / 2, cy = a.y + 60;
+		int on = focus == i + 1;
+		int cx = a.x + a.w / 2, cy = a.y + 56;
 
-		if (focus == i + 1)
-			rrect(a.x - 6, a.y - 6, a.w + 12, a.h + 12, 28, SURFACE_HI);
-		draw_app_icon(i, cx, cy);
-		int size = 24;
-
-		while (size > 16 && text_width(app_names[i], size) > SPAN - 6)
-			size--;
-		text(cx, a.y + 150, size, focus == i + 1 ? TEXT : TEXT_DIM, CENTER, app_names[i]);
+		if (on) {
+			rrect(a.x - 3, a.y - 3, a.w + 6, a.h + 6, 25, ACCENT);
+			rrect_alpha(a.x, a.y, a.w, a.h, 22, SURFACE_HI, 234);
+		} else {
+			rrect_alpha(a.x - 1, a.y - 1, a.w + 2, a.h + 2, 23, RGB(0xFF, 0xFF, 0xFF), 28);
+			rrect_alpha(a.x, a.y, a.w, a.h, 22, SURFACE, 180);
+		}
+		draw_app_icon(i, cx, cy, 0.68f);
+		text(cx, a.y + 118, 22, on ? TEXT : RGB(0xDC, 0xE0, 0xEC), CENTER, app_names[i]);
+		text(cx, a.y + 143, 16, on ? ACCENT : TEXT_DIM, CENTER, app_subs[i]);
 	}
 }
 
@@ -882,7 +987,7 @@ static void draw_settings(void)
 	text(192, row_y(S_UPDATES) - 14, 20, ACCENT, LEFT, "Updates");
 	row(S_UPDATES, "Check for updates", "When the launcher starts, on github.com/" UPDATE_REPO);
 	switch_widget(1024, row_y(S_UPDATES) + 21, settings.check_updates);
-	row(S_CHECK, "Check now", "Firefox2Switch " GX_VERSION);
+	row(S_CHECK, "Check now", "SwitchFox " GX_VERSION);
 
 	text(192, row_y(S_HIRES) - 14, 20, ACCENT, LEFT, "Screen");
 	row(S_HIRES, "1080p on a TV", "Sharper in the dock; 720p is faster");
@@ -891,7 +996,7 @@ static void draw_settings(void)
 	switch_widget(1024, row_y(S_HWRENDER) + 21, settings.hw_render);
 
 	text(192, row_y(S_DIAG) - 14, 20, ACCENT, LEFT, "Advanced");
-	row(S_DIAG, "Diagnostics", "Profiler and network errors in firefox2switch.log");
+	row(S_DIAG, "Diagnostics", "Profiler and network errors in switchfox.log");
 	switch_widget(1024, row_y(S_DIAG) + 21, settings.diagnostics);
 	row(S_DISK, "Background disk reads", "The SD card is read without stopping other work");
 	switch_widget(1024, row_y(S_DISK) + 21, settings.async_disk);
@@ -905,7 +1010,7 @@ static void draw_settings(void)
 	row(S_RESET, "Reset settings", "These settings and the keys as they first were");
 
 	text(192, row_y(S_ABOUT) - 14, 20, ACCENT, LEFT, "About");
-	row(S_ABOUT, "About Firefox2Switch", "Author, credits, and open-source licenses");
+	row(S_ABOUT, "About SwitchFox", "Author, credits, and open-source licenses");
 	line(1064, row_y(S_ABOUT) + 26, 1078, row_y(S_ABOUT) + 40, 4, TEXT_DIM);
 	line(1064, row_y(S_ABOUT) + 54, 1078, row_y(S_ABOUT) + 40, 4, TEXT_DIM);
 
@@ -917,7 +1022,7 @@ static void draw_settings(void)
 	line(64, 88, 82, 106, 5, TEXT);
 	text(104, 100, 36, TEXT, LEFT, "Settings");
 	text(W - 40, 98, 20, TEXT_DIM, RIGHT,
-	     "Firefox2Switch " GX_VERSION "  \xC2\xB7  Firefox ESR (Gecko) on Linux (LKL)");
+	     "SwitchFox " GX_VERSION "  \xC2\xB7  Gecko Engine on Linux (LKL)");
 }
 
 /* The keys screen: the inputs in two columns of ten. */
@@ -1032,7 +1137,7 @@ static void draw_downloads(void)
 	line(64, 88, 82, 70, 5, TEXT);
 	line(64, 88, 82, 106, 5, TEXT);
 	text(104, 100, 36, TEXT, LEFT, "Downloads");
-	text(W - 40, 98, 20, TEXT_DIM, RIGHT, "/switch/Firefox2Switch/Downloads");
+	text(W - 40, 98, 20, TEXT_DIM, RIGHT, "/switch/SwitchFox/Downloads");
 	if (!download_count) {
 		text(W / 2, 360, 26, TEXT_DIM, CENTER, "Nothing downloaded yet");
 		return;
@@ -1285,9 +1390,9 @@ static const struct {
 	{ 1, "Faster when overclocked", NULL },
 	{ 0, "", "Pages load and scroll better with the CPU overclocked (sys-clk)" },
 	{ 1, "In the browser", NULL },
-	{ 0, "Touch", "Tap, drag to scroll, two fingers to zoom" },
+	{ 0, "Touch", "Tap, drag to scroll, hold ~0.5s for Copy/Paste menu" },
 	{ 0, "Right edge", "A finger there drags the scroll bar" },
-	{ 0, "Left stick", "A mouse pointer: A clicks where it is, ZR right-clicks" },
+	{ 0, "Left stick", "A mouse pointer: A clicks/drags, ZR opens Copy/Paste menu" },
 	{ 0, "Right stick", "Scrolls the page" },
 	{ 0, "D-pad", "Moves from link to link" },
 	{ 0, "A", "Opens the link, or the keyboard on a text field" },
@@ -1301,13 +1406,13 @@ static const struct {
 	{ 0, "Controls", "Browser, Keyboard & mouse or Controller (below)" },
 	{ 0, "Keyboard", "Types text into the page" },
 	{ 0, "Clipboard", "Copies what is selected, pastes where the text cursor is" },
-	{ 0, "Leave", "Launcher comes back here, Quit closes Firefox2Switch" },
+	{ 0, "Leave", "Launcher comes back here, Quit closes SwitchFox" },
 	{ 1, "Games", NULL },
 	{ 0, "Keyboard & mouse", "The pad is a keyboard and a mouse; its keys are in Settings" },
 	{ 0, "Controller", "Pages see an Xbox controller: the Switch's B is its A" },
 	{ 0, "", "In that mode, hold + for the menu (a short press is Start)" },
 	{ 1, "Files", NULL },
-	{ 0, "Downloads", "Saved in /switch/Firefox2Switch/Downloads on the SD card" },
+	{ 0, "Downloads", "Saved in /switch/SwitchFox/Downloads on the SD card" },
 	{ 0, "Sending a file", "A page's file button shows the SD card's folders" },
 };
 #define HELP_COUNT ((int)(sizeof(help_lines) / sizeof(help_lines[0])))
@@ -1349,11 +1454,11 @@ static const struct {
 	int heading;
 	const char *a, *b;
 } about_lines[] = {
-	{ 1, "Firefox2Switch", NULL },
+	{ 1, "SwitchFox", NULL },
 	{ 0, "Version", GX_VERSION },
 	{ 0, "Author", "ipungsx" },
 	{ 0, "Repository", "github.com/ipungsx/Firefox2Switch" },
-	{ 0, "Description", "Native Mozilla Firefox ESR browser for Nintendo Switch" },
+	{ 0, "Description", "Native Gecko/WebRender browser for Nintendo Switch" },
 
 	{ 1, "Support", NULL },
 	{ 0, "Ko-fi", "https://ko-fi.com/ipungsx" },
@@ -1361,17 +1466,17 @@ static const struct {
 
 	{ 1, "Credits", NULL },
 	{ 0, "LKL + gx", "Adapted from shodowlo/chromium-nx & mnnobre/lkl-switch" },
-	{ 0, "Browser engine", "Mozilla Firefox ESR (Gecko, SpiderMonkey, WebRender)" },
+	{ 0, "Browser engine", "Upstream Gecko, SpiderMonkey & WebRender (Firefox ESR)" },
 	{ 0, "Linux kernel", "Linux Kernel Library (LKL) - github.com/lkl/linux" },
 	{ 0, "Switch SDK", "devkitPro / devkitA64 & libnx" },
 	{ 0, "Libraries", "Mesa (EGL/GLES), Wayland, GTK3, FFmpeg, libjpeg-turbo" },
 
 	{ 1, "Legal & Licenses", NULL },
-	{ 0, "Firefox2Switch", "GPL-2.0 / MIT (see LICENSE in the repository)" },
-	{ 0, "Mozilla Firefox", "Mozilla Public License 2.0 (MPL-2.0)" },
+	{ 0, "SwitchFox", "GPL-2.0 / MIT (see LICENSE in the repository)" },
+	{ 0, "Gecko / ESR", "Mozilla Public License 2.0 (MPL-2.0)" },
 	{ 0, "Linux / LKL", "GNU General Public License v2.0 (GPL-2.0)" },
 	{ 0, "libnx / Mesa", "ISC / MIT open-source licenses" },
-	{ 0, "Trademarks", "Firefox is a trademark of the Mozilla Foundation." },
+	{ 0, "Trademarks", "Mozilla & Firefox are trademarks of Mozilla Foundation." },
 	{ 0, "", "Nintendo Switch is a trademark of Nintendo Co., Ltd." },
 	{ 0, "Disclaimer", "Independent open-source project; not affiliated with" },
 	{ 0, "", "Mozilla or Nintendo. Provided \"as is\" without warranty." },
@@ -1598,7 +1703,7 @@ static int update_tick(void)
 			char s[200];
 
 			snprintf(s, sizeof(s), "No release found (%s)", us.error[0] ? us.error : "no connection");
-			say(us.latest[0] ? "Firefox2Switch is up to date" : s);
+			say(us.latest[0] ? "SwitchFox is up to date" : s);
 		}
 	}
 	if (upd == UD_PROGRESS) {
@@ -1606,7 +1711,7 @@ static int update_tick(void)
 			return 1;
 		if (us.state == UPDATE_IMAGE_DONE) {
 			upd = UD_NONE;
-			say("Firefox's image is ready");
+			say("Browser image is ready");
 		} else if (us.state == UPDATE_FAILED) {
 			upd = UD_ERROR;
 		}
@@ -1649,7 +1754,7 @@ static void draw_update(void)
 	rrect(220, 190, 840, 350, 28, SURFACE);
 	switch (upd) {
 	case UD_UPDATE:
-		snprintf(s, sizeof(s), "Firefox2Switch %s is available", us.latest);
+		snprintf(s, sizeof(s), "SwitchFox %s is available", us.latest);
 		text(W / 2, 262, 32, TEXT, CENTER, s);
 		snprintf(s, sizeof(s), "You have %s. To download: %s.", GX_VERSION, megabytes(us.update_bytes));
 		text(W / 2, 318, 22, TEXT_DIM, CENTER, s);
@@ -1659,18 +1764,18 @@ static void draw_update(void)
 		break;
 	case UD_IMAGE:
 		text(W / 2, 262, 32, TEXT, CENTER,
-		     upd_missing ? "Firefox's image is missing" : "Firefox's image is not this version's");
+		     upd_missing ? "Browser image is missing" : "Browser image is not this version's");
 		text(W / 2, 312, 22, TEXT_DIM, CENTER,
-		     "Firefox2Switch " GX_VERSION " needs " UPDATE_IMAGE " from its release:");
+		     "SwitchFox " GX_VERSION " needs " UPDATE_IMAGE " from its release:");
 		text(W / 2, 344, 22, TEXT, CENTER, "github.com/" UPDATE_REPO "/releases/tag/v" GX_VERSION);
 		if (us.image_bytes) {
-			snprintf(s, sizeof(s), "Download it now (%s), or put it in /switch/Firefox2Switch.",
+			snprintf(s, sizeof(s), "Download it now (%s), or put it in /switch/SwitchFox.",
 				 megabytes(us.image_bytes));
 			text(W / 2, 384, 20, TEXT_DIM, CENTER, s);
 			upd_button(0, "Later");
 			upd_button(1, "Download");
 		} else {
-			text(W / 2, 384, 20, TEXT_DIM, CENTER, "Put it in /switch/Firefox2Switch on the SD card.");
+			text(W / 2, 384, 20, TEXT_DIM, CENTER, "Put it in /switch/SwitchFox on the SD card.");
 			upd_button(1, "OK");
 		}
 		break;
@@ -1716,17 +1821,18 @@ static void draw_toast(void)
 {
 	if (!toast[0] || armGetSystemTick() > toast_until)
 		return;
-	int w = text_width(toast, 22) + 64;
+	int w = text_width(toast, 21) + 56;
 
-	rrect(W / 2 - w / 2, 610, w, 52, 26, RGB(0xE8, 0xEA, 0xF0));
-	text(W / 2, 644, 22, RGB(0x20, 0x22, 0x28), CENTER, toast);
+	rrect(W / 2 - w / 2, 628, w, 46, 23, RGB(0xF2, 0xF4, 0xFA));
+	text(W / 2, 659, 21, RGB(0x16, 0x18, 0x24), CENTER, toast);
 }
 
 static void draw_starting(void)
 {
 	background();
-	draw_app_icon(0, W / 2, H / 2 - 40);
-	text(W / 2, H / 2 + 70, 28, TEXT, CENTER, "Starting Firefox...");
+	circle(W / 2, H / 2 - 40, 54, ACCENT);
+	draw_app_icon(0, W / 2, H / 2 - 40, 1.0f);
+	text(W / 2, H / 2 + 72, 28, TEXT, CENTER, "Starting SwitchFox...");
 }
 
 /* ---------- input ---------- */
@@ -1748,10 +1854,10 @@ static void clear_data(void)
 	FsFileSystem *fs = fsdevGetDeviceFileSystem("sdmc");
 	int cleared = 0;
 
-	if (fs && R_SUCCEEDED(fsFsDeleteDirectoryRecursively(fs, "/switch/Firefox2Switch/profile")))
+	if (fs && R_SUCCEEDED(fsFsDeleteDirectoryRecursively(fs, "/switch/SwitchFox/profile")))
 		cleared = 1;
 	if (fs)
-		fsFsDeleteFile(fs, "/switch/Firefox2Switch/.gx-links");
+		fsFsDeleteFile(fs, "/switch/SwitchFox/.gx-links");
 	if (!remove(APP_DIR "/profile.ext4"))
 		cleared = 1;
 	say(cleared ? "Browsing data cleared" : "Nothing to clear");
@@ -2041,7 +2147,7 @@ static int activate(void)
 		return NONE;
 	}
 	if (screen == HOME) {
-		go_tv = focus == 1 + APP_YOUTUBE;
+		go_tv = 0;
 		go_full = go_mode = go_portrait = 0;
 		follow_focus = 1;
 		switch (focus - 1) {
@@ -2052,14 +2158,10 @@ static int activate(void)
 			}
 			return NONE;
 		case APP_CHROMIUM:
-			/* Chromium's own new tab page, with its shortcuts: what a new
-			 * tab is when Google is the search engine. Left to itself, this
-			 * build's new tab was its default search engine's page
-			 * (DuckDuckGo). */
 			snprintf(go_url, sizeof(go_url), "about:home");
 			return GO;
 		case APP_YOUTUBE:
-			snprintf(go_url, sizeof(go_url), "https://www.youtube.com/tv");
+			snprintf(go_url, sizeof(go_url), "https://www.youtube.com");
 			return GO;
 		case APP_SITES:
 			load_sites();
@@ -2250,12 +2352,20 @@ static void move(int dx, int dy)
 		return;
 	}
 	if (screen == HOME) {
-		if (dy < 0)
-			focus = 0;
-		else if (dy > 0 && focus == 0)
-			focus = 1;
-		else if (dx && focus > 0)
-			focus = focus + dx < 1 ? 1 : focus + dx > APPS ? APPS : focus + dx;
+		if (dy < 0) {
+			focus = focus > HOME_COLS ? focus - HOME_COLS : 0;
+		} else if (dy > 0) {
+			if (focus == 0)
+				focus = 1;
+			else if (focus <= HOME_COLS && focus + HOME_COLS <= APPS)
+				focus += HOME_COLS;
+		} else if (dx && focus > 0) {
+			int row0 = 1 + ((focus - 1) / HOME_COLS) * HOME_COLS;
+			int to = focus + dx;
+
+			if (to >= row0 && to < row0 + HOME_COLS && to <= APPS)
+				focus = to;
+		}
 		return;
 	}
 	if (dy)
@@ -2376,7 +2486,7 @@ int launcher_main(int argc, char **argv)
 	remove(APP_DIR "/gx.nro");
 	if ((old = fopen(APP_DIR "/programs.txt", "r"))) {
 		char first[32] = "";
-		int built = fgets(first, sizeof(first), old) && !strncmp(first, "[Firefox2Switch]", 13);
+		int built = fgets(first, sizeof(first), old) && !strncmp(first, "[SwitchFox]", 11);
 
 		fclose(old);
 		if (built)
@@ -2565,6 +2675,8 @@ out:
 	/* Everything given back: the browser is loaded into this process next,
 	 * by the Homebrew loader, which wants the heap as it gave it. */
 	update_exit();
+	free(bg_cache);
+	bg_cache = NULL;
 	for (int i = 0; i < GLYPHS; i++)
 		free(glyphs[i].bits);
 	if (face)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds gx for the Nintendo Switch (an NRO for the Homebrew Menu, "Firefox2Switch")
+# Builds gx for the Nintendo Switch (an NRO for the Homebrew Menu, "SwitchFox")
 # and lays out what goes on the SD card in gx/dist-nx.
 #
 #   docker exec lkl-gx-nx bash /project/gx/build-nx.sh
@@ -248,8 +248,8 @@ ${CROSS}g++ -specs=$LIBNX/switch.specs -g $ARCH -Wl,-Map,"$OUT/gx.map" -Wl,--wra
 	-lavcodec -ldav1d -lswresample -lavutil \
 	$GL_LINK -lcurl -lfreetype -lharfbuzz -lfreetype -lbz2 -lpng -lturbojpeg -lz \
 	$NX_LINK -lm -o "$OUT/gx.elf"
-nacptool --create "Firefox2Switch" "ipungsx" "$VERSION" "$OUT/gx.nacp"
-elf2nro "$OUT/gx.elf" "$OUT/Firefox2Switch.nro" --nacp="$OUT/gx.nacp" --icon="$SRC/nx/icon.jpg"
+nacptool --create "SwitchFox" "ipungsx" "$VERSION" "$OUT/gx.nacp"
+elf2nro "$OUT/gx.elf" "$OUT/SwitchFox.nro" --nacp="$OUT/gx.nacp" --icon="$SRC/nx/icon.jpg"
 
 # What the browser is started with on the console, on top of
 # firefox-full.cmd (build-firefox.sh):
@@ -286,20 +286,18 @@ NX_FLAGS="--disable-blink-features=AutomationControlled --disable-site-isolation
 [ -z "$SWITCH2" ] || NX_FLAGS="${NX_FLAGS%--js-flags=--no-sparkplug}--js-flags=--jitless"
 
 echo "== SD card"
-# Everything is in one folder of the card, sdmc:/switch/Firefox2Switch: the
-# program, Chromium's root image, and the log it writes. Started as it is, it
-# runs Chromium; with DEV=1 the folder also gets programs.txt, a menu of what
-# to run, and the test programs build-pc.sh made.
-APP=$DIST/switch/Firefox2Switch
+# Everything is in one folder of the card, sdmc:/switch/SwitchFox: the
+# program, the root image, and the log it writes.
+APP=$DIST/switch/SwitchFox
 # A log left there from the console is put aside first: all of this is made anew.
 for log in "$APP"/*.log; do
 	[ ! -e "$log" ] || mv "$log" "$SRC/../$(basename "$log")"
 done
 rm -rf "$DIST"
 mkdir -p "$APP"
-# The tile opens Firefox2Switch.nro (Firefox2Switch2.nro on the Switch 2, its name
+# The tile opens SwitchFox.nro (SwitchFox2.nro on the Switch 2, its name
 # in the releases too: gx/launcher/update.h): the launcher, then the browser.
-cp "$OUT/Firefox2Switch.nro" "$APP/Firefox2Switch$SFX.nro"
+cp "$OUT/SwitchFox.nro" "$APP/SwitchFox$SFX.nro"
 if [ -n "${DEV:-}" ]; then
 	[ -e "$PC_SYSROOT/bin/hello" ] ||
 		{ echo "run build-pc.sh first: it makes the guest programs"; exit 1; }
@@ -316,11 +314,11 @@ if [ -n "${DEV:-}" ]; then
 -t /bin/hello
 EOF
 fi
-# Firefox ESR rootfs image (firefox-full.ext4).
+# Browser rootfs image (switchfox.ext4).
 if [ -e "$PC_OUT/firefox-full-switch.ext4" ]; then
-	cp "$PC_OUT/firefox-full-switch.ext4" "$APP/firefox-full.ext4"
+	cp "$PC_OUT/firefox-full-switch.ext4" "$APP/switchfox.ext4"
 	if [ -n "${DEV:-}" ]; then
-		echo "[Firefox2Switch] -w -c3 @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr --no-remote --profile /root/profile --width 1280 --height 720 https://www.google.com/" >>"$APP/programs.txt"
+		echo "[SwitchFox] -w -c3 @switchfox.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr --no-remote --profile /root/profile --width 1280 --height 720 https://www.google.com/" >>"$APP/programs.txt"
 	fi
 fi
 ls -la "$APP"

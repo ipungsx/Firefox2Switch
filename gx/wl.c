@@ -34,6 +34,7 @@ enum {
 	T_SUBSURFACE, T_WM_BASE, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
 	T_DECORATION_MANAGER, T_DECORATION, T_DATA_MANAGER, T_DATA_SOURCE, T_DATA_DEVICE,
 	T_RELATIVE_MANAGER, T_RELATIVE_POINTER, T_CONSTRAINTS, T_LOCKED, T_CONFINED,
+	T_TEXT_INPUT_MANAGER, T_TEXT_INPUT,
 	T_VIEWPORTER, T_VIEWPORT, T_FRACTION_MANAGER, T_FRACTION,
 };
 
@@ -44,7 +45,9 @@ static const char *const type_names[] = {
 	"xdg_toplevel", "xdg_popup", "zxdg_decoration_manager_v1", "zxdg_toplevel_decoration_v1",
 	"wl_data_device_manager", "wl_data_source", "wl_data_device",
 	"zwp_relative_pointer_manager_v1", "zwp_relative_pointer_v1", "zwp_pointer_constraints_v1",
-	"zwp_locked_pointer_v1", "zwp_confined_pointer_v1", "wp_viewporter", "wp_viewport",
+	"zwp_locked_pointer_v1", "zwp_confined_pointer_v1",
+	"zwp_text_input_manager_v3", "zwp_text_input_v3",
+	"wp_viewporter", "wp_viewport",
 	"wp_fractional_scale_manager_v1", "wp_fractional_scale_v1",
 };
 
@@ -72,6 +75,9 @@ static const struct {
 	 * around with the mouse). The pad moves it in game mode. */
 	{ "zwp_relative_pointer_manager_v1", 1, T_RELATIVE_MANAGER },
 	{ "zwp_pointer_constraints_v1", 1, T_CONSTRAINTS },
+	/* Lets GTK3/Gecko notify us when any search bar or text field is focused,
+	 * so the Switch on-screen keyboard opens automatically on tap or A-click. */
+	{ "zwp_text_input_manager_v3", 1, T_TEXT_INPUT_MANAGER },
 	/* On a TV only (wl_scale > 1, which is not a whole number): the client
 	 * is told to draw wl_scale pixels to the window's unit, and says with a
 	 * viewport that its pictures, that large, are to be shown at the
@@ -157,8 +163,16 @@ static int scale_wanted = 120, scalable;
 static int has_keymap;
 /* The client's clipboard: the wl_data_source it last set as the selection,
  * the kind of text it offers (0: none), and a count of the times it changed. */
-static uint32_t selection, selection_changes;
+#define SERVER_ID_BASE 0xFF000000u
+static uint32_t data_device_id, selection, selection_changes;
+static uint32_t next_server_id = SERVER_ID_BASE, clip_offer_id;
 static char selection_mime[48];
+static char clip_buf[16384];
+static size_t clip_len;
+static int clip_pipe = -1;
+static uint64_t clip_since;
+enum { EDIT_IDLE, EDIT_COPYING, EDIT_READING };
+static int edit_state;
 /* The kind of text each of the last few data sources offers, by id. */
 static char source_mime[8][48];
 static uint32_t source_mime_id[8];
@@ -982,6 +996,79 @@ static void flush_with_fd(int fd)
 	out_len = 0;
 }
 
+/* Advertise cached clipboard text to the client via a server-side wl_data_offer.
+ * Serving clip_buf directly from wl_thread on receive() avoids self-deadlocks
+ * in single-process Gecko when pasting its own copied text. */
+static void send_clip_offer(void)
+{
+	uint32_t oid;
+
+	if (!data_device_id || !clip_len)
+		return;
+	oid = next_server_id++;
+	if (next_server_id < SERVER_ID_BASE)
+		next_server_id = SERVER_ID_BASE;
+	clip_offer_id = oid;
+	event(data_device_id, 0, "u", oid);                      /* wl_data_device.data_offer */
+	event(oid, 0, "s", "text/plain;charset=utf-8");          /* wl_data_offer.offer */
+	event(oid, 0, "s", "text/plain");
+	event(oid, 0, "s", "UTF8_STRING");
+	event(data_device_id, 5, "u", oid);                      /* wl_data_device.selection */
+}
+
+static void clip_start_read(void)
+{
+	int ends[2];
+
+	if (clip_pipe >= 0) {
+		lkl_sys_close(clip_pipe);
+		clip_pipe = -1;
+	}
+	if (!selection || !selection_mime[0] || lkl_sys_pipe(ends))
+		return;
+	clip_len = 0;
+	flush();
+	event(selection, 1, "s", selection_mime);   /* wl_data_source.send */
+	flush_with_fd(ends[1]);
+	lkl_sys_close(ends[1]);
+	clip_pipe = ends[0];
+	clip_since = host_now_ns();
+}
+
+static void clip_step(uint64_t now)
+{
+	if (clip_pipe < 0)
+		return;
+	struct lkl_pollfd pfd = { .fd = clip_pipe, .events = LKL_POLLIN };
+
+	while (lkl_sys_poll(&pfd, 1, 0) > 0) {
+		long n = lkl_sys_read(clip_pipe, clip_buf + clip_len, sizeof(clip_buf) - 1 - clip_len);
+
+		if (n <= 0 || clip_len + (size_t)n >= sizeof(clip_buf) - 1) {
+			if (n > 0)
+				clip_len += (size_t)n;
+			clip_buf[clip_len] = 0;
+			lkl_sys_close(clip_pipe);
+			clip_pipe = -1;
+			if (clip_len)
+				send_clip_offer();
+			return;
+		}
+		clip_len += (size_t)n;
+	}
+	if (now > clip_since && now - clip_since > 1000000000ULL) {
+		clip_buf[clip_len] = 0;
+		lkl_sys_close(clip_pipe);
+		clip_pipe = -1;
+		if (clip_len)
+			send_clip_offer();
+	}
+}
+
+static uint32_t text_input_id, ti_entered, ti_purpose;
+static int ti_pending_enable, ti_enabled;
+static uint64_t last_click_ns, ti_open_at, last_ti_popup_ns;
+
 /* The active top-level window has the keyboard as soon as there are both:
  * a visible secondary xdg_toplevel takes focus while open, returning to
  * main_surface when it closes. */
@@ -1010,6 +1097,14 @@ static void keyboard_focus(void)
 	event(keyboard_id, 1, "uua", serial++, target, none, 0);
 	if (has_keymap)
 		event(keyboard_id, 4, "uuuuu", serial++, 0, 0, 0, 0);
+	if (clip_len && !clip_offer_id)
+		send_clip_offer();
+	if (text_input_id && ti_entered != target) {
+		if (ti_entered)
+			event(text_input_id, 1, "u", ti_entered);   /* text_input.leave */
+		ti_entered = target;
+		event(text_input_id, 0, "u", target);               /* text_input.enter */
+	}
 }
 
 /* Tells the client it may draw the next frame, at the pace of the screen. */
@@ -1084,6 +1179,29 @@ static void bind_global(const uint32_t *w)
 
 static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t words)
 {
+	/* Server-allocated wl_data_offer objects (clipboard paste target). */
+	if (id >= SERVER_ID_BASE) {
+		if (opcode == 1) {            /* receive(mime_type, fd) */
+			int fd = take_fd();
+
+			if (fd >= 0) {
+				size_t off = 0;
+
+				while (off < clip_len) {
+					long n = lkl_sys_write(fd, clip_buf + off, clip_len - off);
+
+					if (n <= 0)
+						break;
+					off += (size_t)n;
+				}
+				lkl_sys_close(fd);
+			}
+		} else if (opcode == 2) {     /* destroy */
+			if (id == clip_offer_id)
+				clip_offer_id = 0;
+		}
+		return;
+	}
 	struct object *o = id < MAX_OBJECTS ? &objects[id] : &objects[0];
 
 	if (gx_trace)
@@ -1515,6 +1633,11 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 		break;
 	case T_DATA_MANAGER:
 		create(w[0], opcode == 0 ? T_DATA_SOURCE : T_DATA_DEVICE, o->version);
+		if (opcode == 1) {
+			data_device_id = w[0];
+			if (clip_len)
+				send_clip_offer();
+		}
 		break;
 	case T_DATA_SOURCE:
 		if (opcode == 0) {            /* offer: a kind of data it can give */
@@ -1543,7 +1666,15 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			if (selection && source_mime_id[selection % 8] == selection)
 				strcpy(selection_mime, source_mime[selection % 8]);
 			selection_changes++;
+			if (edit_state == EDIT_IDLE) {
+				if (selection && selection_mime[0])
+					clip_start_read();
+				else if (!selection)
+					clip_len = 0;
+			}
 		} else if (opcode == 2) {
+			if (id == data_device_id)
+				data_device_id = 0;
 			delete_id(id);
 		}
 		break;
@@ -1631,6 +1762,48 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 			if (id == locked_id)
 				locked_id = 0;
 			delete_id(id);
+		}
+		break;
+	case T_TEXT_INPUT_MANAGER:
+		if (opcode == 0) {
+			delete_id(id);
+		} else if (opcode == 1) {     /* get_text_input(new_id, seat) */
+			create(w[0], T_TEXT_INPUT, o->version);
+			text_input_id = w[0];
+			ti_entered = 0;
+			ti_pending_enable = ti_enabled = 0;
+			if (keyboard_surface) {
+				ti_entered = keyboard_surface;
+				event(text_input_id, 0, "u", keyboard_surface);   /* enter */
+			}
+		}
+		break;
+	case T_TEXT_INPUT:
+		if (opcode == 0) {            /* destroy */
+			if (id == text_input_id) {
+				text_input_id = ti_entered = 0;
+				ti_pending_enable = ti_enabled = 0;
+				ti_open_at = 0;
+			}
+			delete_id(id);
+		} else if (opcode == 1) {     /* enable */
+			ti_pending_enable = 1;
+		} else if (opcode == 2) {     /* disable */
+			ti_pending_enable = 0;
+			ti_enabled = 0;
+			ti_open_at = 0;
+		} else if (opcode == 5) {     /* set_content_type(hint, purpose) */
+			if (words >= 2)
+				ti_purpose = w[1];
+		} else if (opcode == 7) {     /* commit */
+			uint64_t now = host_now_ns();
+			int became_enabled = ti_pending_enable && !ti_enabled;
+
+			ti_enabled = ti_pending_enable;
+			if (ti_enabled && last_click_ns && now - last_click_ns < 1500000000ULL &&
+			    now - last_ti_popup_ns > 1200000000ULL && !ti_open_at &&
+			    (became_enabled || now - last_click_ns < 500000000ULL))
+				ti_open_at = now;
 		}
 		break;
 	}
@@ -2005,7 +2178,10 @@ int wl_pointer_at(int *x, int *y)
 	return pointer_inside;
 }
 
-static uint64_t pending_touch_release_ns;
+static uint64_t pending_touch_release_ns, touch_down_ns;
+static uint32_t pending_touch_btn = 0x110;
+static int touch_down_active, touch_long_pressed, touch_hold_x, touch_hold_y;
+#define TOUCH_LONG_PRESS_NS 450000000ULL
 
 static void pointer_to(int x, int y, uint32_t ms)
 {
@@ -2017,16 +2193,36 @@ static void pointer_to(int x, int y, uint32_t ms)
 
 static void flush_touch_release(uint32_t ms)
 {
+	uint32_t btn;
+
 	if (!pending_touch_release_ns)
 		return;
 	pending_touch_release_ns = 0;
+	btn = pending_touch_btn ? pending_touch_btn : 0x110;
 	if (pointer_id) {
-		event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 0);
+		event(pointer_id, 3, "uuuu", serial++, ms, btn, 0);
 		pointer_frame();
 	}
-	pointer_buttons &= ~(1u << (0x110 & 31));
+	pointer_buttons &= ~(1u << (btn & 31));
 	if (pointer_id && !pointer_buttons && pointer_enter())
 		pointer_frame();
+}
+
+static void trigger_touch_long_press(uint64_t now)
+{
+	uint32_t ms = (uint32_t)(now / 1000000);
+
+	touch_long_pressed = 1;
+	touch_down_active = 0;
+	flush_touch_release(ms);
+	pointer_to(touch_hold_x, touch_hold_y, ms);
+	pointer_frame();
+	popup_dismiss_grabbed(pointer_surface);
+	pointer_buttons |= 1u << (0x111 & 31);
+	event(pointer_id, 3, "uuuu", serial++, ms, 0x111, 1);   /* right-click: Copy/Paste menu */
+	pointer_frame();
+	pending_touch_btn = 0x111;
+	pending_touch_release_ns = now + 25000000ULL;
 }
 
 static void input(const struct cdp_input *in, uint32_t ms)
@@ -2057,6 +2253,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		if (pointer_id && f == 0 && in->x >= wl_width - SCROLL_BAR_EDGE && in->y >= address_bottom &&
 		    !popup_at(in->x, in->y)) {
 			touch_is_mouse = 1;
+			touch_down_active = 0;
 			pointer_to(SCROLL_BAR_X, in->y, ms);
 			pointer_buttons |= 1u << (0x110 & 31);
 			event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
@@ -2066,9 +2263,12 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		/* On the popup that is there, the topmost one, or on the window. */
 		surface_hit(in->x, in->y, &touch_surface[f], &touch_dx[f], &touch_dy[f]);
 		if (pointer_id && f == 0) {
-			touch_start_x = in->x;
-			touch_start_y = touch_prev_y = in->y;
+			touch_start_x = touch_hold_x = in->x;
+			touch_start_y = touch_hold_y = touch_prev_y = in->y;
 			touch_is_scroll = 0;
+			touch_long_pressed = 0;
+			touch_down_active = 1;
+			touch_down_ns = host_now_ns();
 			pointer_to(in->x, in->y, ms);
 			pointer_frame();
 			break;
@@ -2081,11 +2281,14 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	case CDP_TOUCH_MOVE:
 		if (pointer_id && f == 0) {
+			if (touch_long_pressed)
+				break;
 			int dx_tot = in->x - touch_start_x;
 			int dy_tot = in->y - touch_start_y;
 			if (touch_is_scroll || dx_tot > 22 || dx_tot < -22 || dy_tot > 22 || dy_tot < -22) {
 				int dy = touch_prev_y - in->y;
 				touch_is_scroll = 1;
+				touch_down_active = 0;
 				touch_prev_y = in->y;
 				if (dy) {
 					pointer_enter();
@@ -2100,15 +2303,21 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			event(touch_id, 3, "");
 		}
 		break;
-	case CDP_TOUCH_UP:
+	case CDP_TOUCH_UP: {
+		int was_scroll = touch_is_scroll;
+		int was_long = touch_long_pressed;
+
 		if (pointer_id && f == 0) {
-			if (!touch_is_scroll) {
+			touch_down_active = 0;
+			touch_long_pressed = 0;
+			if (!was_scroll && !was_long) {
 				pointer_to(in->x, in->y, ms);
 				pointer_frame();
 				popup_dismiss_grabbed(pointer_surface);
 				pointer_buttons |= 1u << (0x110 & 31);
 				event(pointer_id, 3, "uuuu", serial++, ms, 0x110, 1);   /* left button down */
 				pointer_frame();
+				pending_touch_btn = 0x110;
 				pending_touch_release_ns = host_now_ns() + 25000000ULL;
 			}
 			touch_is_scroll = 0;
@@ -2116,14 +2325,20 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			event(touch_id, 1, "uui", serial++, ms, f);
 			event(touch_id, 3, "");
 		}
-		if (f)
+		if (f || was_scroll || was_long)
 			break;
-		/* A finger on the address: the keyboard, once the window has
-		 * made the address what keys go to. */
-		if (touch_surface[0] == main_surface && in->y >= address_top && in->y < address_bottom &&
-		    in->x >= address_left && in->x < address_right)
-			address_touched = host_now_ns();
+		{
+			uint64_t now_click = host_now_ns();
+
+			last_click_ns = now_click;
+			/* A finger on the address: the keyboard, once the window has
+			 * made the address what keys go to. */
+			if (touch_surface[0] == main_surface && in->y >= address_top && in->y < address_bottom &&
+			    in->x >= address_left && in->x < address_right)
+				address_touched = now_click;
+		}
 		break;
+	}
 	case CDP_BACK:
 		/* Firefox Back: Alt + Left Arrow (evdev 56 + 105) */
 		if (keyboard_id && keyboard_inside && has_keymap) {
@@ -2195,6 +2410,15 @@ static void input(const struct cdp_input *in, uint32_t ms)
 				pointer_buttons &= ~bit;
 				if (!pointer_buttons && pointer_enter())
 					pointer_frame();
+				if (in->x == 0x110) {
+					uint64_t now_click = host_now_ns();
+
+					last_click_ns = now_click;
+					if (pointer_surface == main_surface &&
+					    pointer_y >= address_top && pointer_y < address_bottom &&
+					    pointer_x >= address_left && pointer_x < address_right)
+						address_touched = now_click;
+				}
 			}
 		}
 		break;
@@ -2219,7 +2443,7 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			pointer_y += in->y;
 			pointer_x = pointer_x < 0 ? 0 : pointer_x >= wl_width ? wl_width - 1 : pointer_x;
 			pointer_y = pointer_y < 0 ? 0 : pointer_y >= wl_height ? wl_height - 1 : pointer_y;
-			if (!last_motion_ns || now_ns - last_motion_ns >= 50000000ULL) {
+			if (!last_motion_ns || now_ns - last_motion_ns >= 25000000ULL) {
 				last_motion_ns = now_ns;
 				pointer_to(pointer_x, pointer_y, ms);
 				pointer_frame();
@@ -2296,10 +2520,9 @@ static void leave(void)
  * clipboard, which is ours to read. A field that is empty, or that does not
  * let itself be copied (a password), simply gives nothing to start from.
  */
-enum { EDIT_IDLE, EDIT_COPYING, EDIT_READING };
 #define EDIT_COPY_NS 250000000ULL   /* a copy takes 45 ms under qemu */
 
-static int edit_state, edit_pipe = -1;
+static int edit_pipe = -1;
 static uint64_t edit_since;
 static uint32_t edit_changes;
 static struct cdp_input edited;
@@ -2337,7 +2560,11 @@ static void edit_finish(void)
 			cdp_page(CDP_NAVIGATE);   /* and the keys are the page's again */
 		}
 	}
+	/* Restore the user's real clipboard after edit_start()'s internal Ctrl+C. */
+	if (clip_len)
+		send_clip_offer();
 	edit_is_address = 0;
+	last_ti_popup_ns = host_now_ns();
 }
 
 static void edit_step(uint64_t now)
@@ -2461,6 +2688,9 @@ static void wl_thread(void *arg)
 			flush_touch_release((uint32_t)(now / 1000000));
 		while (host_input(&in))
 			input(&in, (uint32_t)(now / 1000000));
+		if (touch_down_active && !touch_long_pressed && pointer_id &&
+		    now > touch_down_ns && now - touch_down_ns >= TOUCH_LONG_PRESS_NS)
+			trigger_touch_long_press(now);
 		/* Into portrait, smaller first; out of it, larger after: the
 		 * screen is never a square of the larger scale. */
 		if (__atomic_load_n(&portrait_wanted, __ATOMIC_SEQ_CST) && !portrait &&
@@ -2472,7 +2702,16 @@ static void wl_thread(void *arg)
 			rescale();
 		if (address_touched && now - address_touched > ADDRESS_FOCUS_NS) {
 			address_touched = 0;
+			ti_open_at = 0;
+			last_click_ns = 0;
+			last_ti_popup_ns = now;
 			edit_is_address = 1;
+			edit_start();
+		} else if (ti_open_at && now - ti_open_at > 80000000ULL) {
+			ti_open_at = 0;
+			last_click_ns = 0;
+			last_ti_popup_ns = now;
+			edit_is_address = (ti_purpose == 5);
 			edit_start();
 		}
 		switch (cdp_wanted()) {
@@ -2483,6 +2722,7 @@ static void wl_thread(void *arg)
 			press_key(28, 0, (uint32_t)(now / 1000000));
 			break;
 		}
+		clip_step(now);
 		edit_step(now);
 		frame_tick(now);
 		if (__atomic_load_n(&close_wanted, __ATOMIC_SEQ_CST) && !closing_since) {

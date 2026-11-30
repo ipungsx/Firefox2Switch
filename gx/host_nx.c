@@ -66,9 +66,9 @@
 
 /* Where everything is on the SD card: the root image next to the program, the
  * log, and programs.txt if there is to be a menu. */
-#define GX_DIR "sdmc:/switch/Firefox2Switch"
+#define GX_DIR "sdmc:/switch/SwitchFox"
 #define DEFAULT_COMMAND \
-	"-w @firefox-full.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
+	"-w @switchfox.ext4 =profile.ext4 -A220,44,1080,78 /usr/lib/firefox-esr/firefox-esr " \
 	"--no-remote --profile /root --width 1280 --height 720 " \
 	"https://www.google.com/"
 /* The kernel's memory holds every file that is not on the root image (its
@@ -147,7 +147,7 @@ static void cores_init(void)
 
 static Mutex print_lock, mem_lock, screen_lock;
 static FILE *log_file;
-static char crash_log_path[256] = GX_DIR "/firefox2switch.log";
+static char crash_log_path[256] = GX_DIR "/switchfox.log";
 static int quit_wanted;   /* Quit, chosen in the overlay */
 static volatile int finished, leaving;
 /* Something died that the guest cannot go on without: the main thread then
@@ -385,7 +385,7 @@ static void next_crash_log_path(char *out, size_t room)
 	snprintf(out, room, GX_DIR "/logs99999.log");
 }
 
-/* Flush, close, and archive firefox2switch.log into a unique logs<N>.log file.
+/* Flush, close, and archive switchfox.log into a unique logs<N>.log file.
  * Called on crashes, abnormal guest exits, hung browser exits, or at startup to
  * rescue a previous hard-crash log whose .running sentinel was never removed. */
 static void save_crash_log(void)
@@ -409,11 +409,11 @@ static void save_crash_log(void)
 		if (locked)
 			mutexUnlock(&print_lock);
 	}
-	if (stat(GX_DIR "/firefox2switch.log", &st) != 0 || st.st_size <= 0)
+	if (stat(GX_DIR "/switchfox.log", &st) != 0 || st.st_size <= 0)
 		return;
 	next_crash_log_path(dst, sizeof(dst));
-	if (rename(GX_DIR "/firefox2switch.log", dst) != 0) {
-		FILE *src = fopen(GX_DIR "/firefox2switch.log", "rb");
+	if (rename(GX_DIR "/switchfox.log", dst) != 0) {
+		FILE *src = fopen(GX_DIR "/switchfox.log", "rb");
 		FILE *out = src ? fopen(dst, "wb") : NULL;
 		int ok = 0;
 
@@ -437,7 +437,7 @@ static void save_crash_log(void)
 			fclose(src);
 		if (!ok)
 			return;
-		remove(GX_DIR "/firefox2switch.log");
+		remove(GX_DIR "/switchfox.log");
 	}
 	snprintf(crash_log_path, sizeof(crash_log_path), "%s", dst);
 	remove(GX_DIR "/.running");
@@ -445,7 +445,7 @@ static void save_crash_log(void)
 
 /* If the previous session died without a clean exit (hard crash, Atmosphere
  * panic, or forced close while .running was still present), archive its log
- * into logs<N>.log before opening the new session's firefox2switch.log. */
+ * into logs<N>.log before opening the new session's switchfox.log. */
 static void archive_unclean_log(void)
 {
 	struct stat st;
@@ -453,7 +453,7 @@ static void archive_unclean_log(void)
 	if (stat(GX_DIR "/.running", &st) != 0)
 		return;
 	remove(GX_DIR "/.running");
-	if (stat(GX_DIR "/firefox2switch.log", &st) == 0 && st.st_size > 0)
+	if (stat(GX_DIR "/switchfox.log", &st) == 0 && st.st_size > 0)
 		save_crash_log();
 }
 
@@ -556,7 +556,7 @@ static int ro_open(void)
 	Handle session = smGetServiceOverride(smEncodeName("ldr:ro"));
 
 	if (session == INVALID_HANDLE) {
-		host_log("gx: no ldr:ro session from the Homebrew loader: start Firefox2Switch from hbmenu\n");
+		host_log("gx: no ldr:ro session from the Homebrew loader: start SwitchFox from hbmenu\n");
 		return -1;
 	}
 	serviceCreate(&ro, session);
@@ -2283,6 +2283,7 @@ static void *gl_raw(const char *name)
 	return (void *)eglGetProcAddress(name);
 }
 
+static int hw_render;           /* -G: hardware WebRender (GPU/EGL) */
 static void screen_release_for_guest(void);
 
 /* The screen, for glwin.c, which the console gives up. */
@@ -2386,6 +2387,16 @@ static const struct glwin_host gl_host = { gl_raw, gl_screen, gl_presented, over
 static EGLSurface gl_create_window_surface(EGLDisplay dpy, EGLConfig config, void *window,
 					   const void *attribs)
 {
+	/* Never let an ad-hoc WebGL probe steal the display from Software WebRender. */
+	if (!hw_render) {
+		static int blocked;
+
+		if (!blocked) {
+			blocked = 1;
+			host_log("gx: gl: blocking guest EGL window surface in software WebRender mode\n");
+		}
+		return EGL_NO_SURFACE;
+	}
 	void *surface = glwin_create(dpy, config, window);
 
 	if (!surface)
@@ -2673,7 +2684,9 @@ static void boost_tick(void)
 {
 	static int boosted, broken;
 	u64 now = host_now_ns();
-	int want = now < startup_until || now < page_until;
+	/* FastLoad boosts CPU to 1785 MHz but throttles GPU down to 76.8 MHz:
+	 * great for Software WebRender and startup, disastrous for Hardware WebRender. */
+	int want = !(hw_render && gl_swaps > 0) && (now < startup_until || now < page_until);
 
 	if (broken || want == boosted)
 		return;
@@ -2720,7 +2733,7 @@ static void host_tick(void)
  * ring; a thread of ours hands them to the system a chunk at a time, keeping
  * a couple of chunks ahead of what is being played.
  */
-#define AUDIO_RING 16384                /* frames: a third of a second, each stream */
+#define AUDIO_RING 32768                /* frames: ~0.68s headroom per stream */
 #define AUDIO_CHUNK 1024                /* frames: a page of memory, as the system wants */
 #define AUDIO_CHUNKS 4
 #define AUDIO_AHEAD 3
@@ -3629,7 +3642,7 @@ static int image_request(struct lkl_disk disk, struct lkl_blk_req *req)
 
 /* The guest's home: /root is the profile's image, and in it the downloads are
  * a folder of the card (hostfs_nx.c), seen and copied from it as they are. */
-#define SD_DIR "/switch/Firefox2Switch"
+#define SD_DIR "/switch/SwitchFox"
 static char old_profile_path[512];
 
 /* The profile, the first time: an empty filesystem cannot be made here, so
@@ -4247,7 +4260,6 @@ static int wayland;   /* -w: the program wants a Wayland display (wl.c) */
 static int tv_mode;
 static int start_full_screen;   /* -F */
 static int stay_720p;           /* -l */
-static int hw_render;           /* -G: hardware WebRender (GPU/EGL) */
 
 /* 1920 x 1080 in the dock, 1280 x 720 out of it (wl.h); said to wl.c when
  * it changes. On the Switch 2, whose own screen is 1920 x 1080, that in both:
@@ -5093,7 +5105,8 @@ static int poll_input(struct cdp_input *in)
 		for (int f = 0; f < WL_FINGERS; f++)
 			any |= fingers[f].used;
 		if (count) {
-			page_until = host_now_ns() + 15000000000ULL;
+			if (!hw_render)
+				page_until = host_now_ns() + 15000000000ULL;
 			cursor_hide(now);
 			/* A finger put down while the overlay is open is the
 			 * overlay's, and all of them until they are lifted. */
@@ -5150,7 +5163,7 @@ static int poll_input(struct cdp_input *in)
 		keyboard_poll();
 	padUpdate(&pad);
 	down = padGetButtonsDown(&pad);
-	if (down)
+	if (down && !hw_render)
 		page_until = host_now_ns() + 15000000000ULL;
 	/* + opens the overlay (overlay.c), which has the pad until it closes;
 	 * held, in controller mode, where a short press is Start. */
@@ -5195,9 +5208,8 @@ static int poll_input(struct cdp_input *in)
 			push(CDP_BUTTON, 0x110, 0);
 			a_is_click = 0;
 		}
-		/* And ZR its right button (the page's menu), which the browser
-		 * has no other use for. */
-		if (cursor_shown && (down & HidNpadButton_ZR)) {
+		/* ZR right-clicks at the pointer/last touch (opens Copy/Paste menu). */
+		if (down & HidNpadButton_ZR) {
 			push(CDP_BUTTON, 0x111, 1);
 			zr_is_click = 1;
 			cursor_moved = now;
@@ -5452,12 +5464,12 @@ static void say_crashed(void)
 	char detail[384];
 
 	snprintf(detail, sizeof(detail),
-		 ran_out ? "The page needed more memory than Firefox2Switch has.\n\nThe log is %s."
+		 ran_out ? "The page needed more memory than SwitchFox has.\n\nThe log is %s."
 			 : "The log is %s.",
 		 crash_log_path);
 	if (R_FAILED(errorApplicationCreate(&c,
-			ran_out ? "Firefox2Switch ran out of memory and has to close."
-				: "Firefox2Switch stopped working and has to close.",
+			ran_out ? "SwitchFox ran out of memory and has to close."
+				: "SwitchFox stopped working and has to close.",
 			detail)))
 		return;
 	errorApplicationShow(&c);
@@ -5473,7 +5485,7 @@ static int menu(PadState *pad)
 
 		if (drawn != choice) {
 			consoleClear();
-			printf("Firefox2Switch\n\n");
+			printf("SwitchFox\n\n");
 			for (int i = 0; i < command_count; i++) {
 				/* "[label] command" shows as its label. */
 				char *end = commands[i][0] == '[' ? strchr(commands[i], ']') : NULL;
@@ -5799,12 +5811,18 @@ static void run(void *arg)
 			"user_pref(\"gfx.webrender.software\", false);\n"
 			"user_pref(\"gfx.webrender.all\", true);\n"
 			"user_pref(\"gfx.webrender.enabled\", true);\n"
+			"user_pref(\"gfx.webrender.compositor\", false);\n"
+			"user_pref(\"gfx.webrender.max-partial-present-rects\", 0);\n"
+			"user_pref(\"gfx.webrender.allow-partial-present-buffer-age\", false);\n"
 			"user_pref(\"layers.acceleration.force-enabled\", true);\n"
-			"user_pref(\"webgl.force-enabled\", true);\n";
+			"user_pref(\"webgl.disabled\", false);\n"
+			"user_pref(\"webgl.force-enabled\", true);\n"
+			"user_pref(\"layout.frame_rate\", 60);\n";
 		static const char sw_prefs[] =
 			"user_pref(\"gfx.webrender.software\", true);\n"
 			"user_pref(\"gfx.webrender.all\", false);\n"
-			"user_pref(\"layers.acceleration.force-enabled\", false);\n";
+			"user_pref(\"layers.acceleration.force-enabled\", false);\n"
+			"user_pref(\"webgl.disabled\", true);\n";
 		const char *prefs = hw_render ? hw_prefs : sw_prefs;
 		int ufd = lkl_sys_open("/root/user.js", LKL_O_WRONLY | LKL_O_CREAT | LKL_O_TRUNC, 0644);
 
@@ -6217,10 +6235,10 @@ static int enough_addresses(PadState *pad)
 	svcGetInfo(&size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
 	if (size >= (256ULL << 30))
 		return 1;
-	printf("Firefox2Switch\n\n"
-	       "Chromium needs a 39-bit address space, and this one is smaller\n"
+	printf("SwitchFox\n\n"
+	       "SwitchFox needs a 39-bit address space, and this one is smaller\n"
 	       "(%lu GB of addresses, 512 GB are needed).\n\n"
-	       "Install Firefox2Switch as a forwarder with Sphaira, choosing a\n"
+	       "Install SwitchFox as a forwarder with Sphaira, choosing a\n"
 	       "39-bit address space for it, then start it from the HOME menu.\n\n"
 	       "+: quit\n", (unsigned long)(size >> 30));
 	while (appletMainLoop()) {
@@ -6270,14 +6288,14 @@ int main(int argc, char **argv)
 	}
 	consoleClear();
 	archive_unclean_log();
-	snprintf(crash_log_path, sizeof(crash_log_path), GX_DIR "/firefox2switch.log");
+	snprintf(crash_log_path, sizeof(crash_log_path), GX_DIR "/switchfox.log");
 	{
 		FILE *mark = fopen(GX_DIR "/.running", "w");
 
 		if (mark)
 			fclose(mark);
 	}
-	log_file = fopen(GX_DIR "/firefox2switch.log", "w");
+	log_file = fopen(GX_DIR "/switchfox.log", "w");
 	/* Written in large pieces once things run: see host_console_write(). */
 	if (log_file)
 		setvbuf(log_file, NULL, _IOFBF, 64 << 10);

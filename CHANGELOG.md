@@ -1,6 +1,35 @@
 # Changelog
 
-All notable changes to **Firefox2Switch** are documented in this file.
+All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
+
+## [v2.1.0]
+
+### Changed
+- **Rebranded to SwitchFox**:
+  - Updated app title, NACP metadata, release packages (`SwitchFox.nro`, `switchfox.ext4`), SD card directory (`sdmc:/switch/SwitchFox/`), log file (`switchfox.log`), launcher UI, overlay menu, and documentation to **SwitchFox** to respect Mozilla's Firefox trademark while keeping factual MPL-2.0 attribution in About / Legal.
+  - Replaced the Homebrew Menu and launcher icon with a new HD SwitchFox illustration (`icon.jpg` / `gx/nx/icon.jpg`).
+- **Redesigned Launcher Homepage**:
+  - Rebuilt the launcher home screen layout (`gx/launcher/main.c`) with a hero brand header, sleek clock/date readout, frosted-glass search bar, and a 2×4 frosted-glass app card grid with warm amber focus accents.
+  - Added a pre-rendered luxury ambient aurora gradient background (`bg_cache`) for smooth 60 FPS rendering across all launcher screens.
+
+### Fixed
+- **Non-dismissible "The security sandbox is disabled" warning banner**:
+  - Patched `omni.ja` (`modules/SandboxUtils.sys.mjs`) in `gx/build-firefox.sh` (with local + central-directory CRC-32 updates and `zipfile.testzip()` verification) and set `security.sandbox.warn_unprivileged_namespaces = false` so the unsupported-sandbox banner no longer blocks the top of the window.
+- **Switch on-screen keyboard not appearing automatically on search boxes**:
+  - Implemented Wayland `zwp_text_input_manager_v3` / `zwp_text_input_v3` in `gx/wl.c` so focusing any web search box or text input via touchscreen tap or `A`-button click automatically opens the Switch on-screen keyboard (`swkbd`), with a short debounce/cooldown to prevent unintended popups on page load.
+- **Copy & Paste unavailable on selected text**:
+  - Implemented full Wayland clipboard selection offers (`wl_data_device.data_offer` / `selection` + non-deadlocking server-cached `wl_data_offer.receive`) in `gx/wl.c` so Copy and Paste work reliably across web content, search boxes, the address bar, context menus, and the `+` overlay Clipboard buttons (preserving user clipboard across `swkbd` edits).
+  - Added 450 ms touchscreen long-press right-click (`BTN_RIGHT`) in `gx/wl.c` and enabled `ZR` right-click without requiring a visible cursor in `gx/host_nx.c` so holding a finger on selected text or pressing `ZR` immediately opens the native **Copy / Cut / Paste / Select All** menu.
+- **YouTube turning black in Software WebRender mode**:
+  - **Root cause**: Opening YouTube triggered a 16×16 WebGL probe surface (`libEGL.so.1`) that called `gl_screen()`, tearing down Software WebRender's host EGL display (`screen_display`) and causing `host_present()` to drop all subsequent software frames permanently.
+  - Blocked guest EGL window surface creation when Software WebRender is active (`!hw_render`) and disabled WebGL in `sw_prefs` in `gx/host_nx.c`, while keeping WebGL enabled in Hardware WebRender mode.
+- **Hardware WebRender stuttering / choppy performance**:
+  - **Root cause**: Horizon OS `ApmCpuBoostMode_FastLoad` boosts the CPU to 1785 MHz while throttling the Switch GPU down to **76.8 MHz**, and touch/button inputs previously kept `FastLoad` active for 15 s during Hardware WebRender — starving the GPU by 4×–10×. In addition, `gx/glwin.c` reallocated full-screen textures with `glCopyTexImage2D`, performed a redundant full-screen re-blit, and ran with double-VSync (`SwapInterval(1)`).
+  - Released `FastLoad` to normal full-speed GPU clocks (`307–768 MHz`) once Hardware WebRender begins presenting in `gx/host_nx.c`, switched `gx/glwin.c` to `glCopyTexSubImage2D` + direct landscape fast-path + `eglSwapInterval(0)` + skipping hidden 16×16 probe surfaces, and tuned `hw_prefs` (`layout.frame_rate = 60`, disabled partial-present buffer-age stalls).
+- **YouTube videos stopping after ~39 seconds with *"An error occurred. Please try again later."***:
+  - Removed the mismatched Android Mobile `general.useragent.override` (which conflicted with `Linux aarch64` / non-touch properties and triggered YouTube BotGuard/SABR playback cutoffs), disabled `media.ffmpeg.low-latency.enabled` / `media.ffvpx.low-latency.enabled` (fixes mid-stream B-frame decode errors), and increased media/memory cache limits in `gx/build-firefox.sh`.
+  - Fixed ALSA audio buffer starvation and 44.1 kHz stream rejection in `gx/guest/asound.c` (raised minimum PCM buffer to 8192 frames and added automatic resampling to 48 kHz) and doubled host `AUDIO_RING` to 32768 frames in `gx/host_nx.c`.
+  - Updated the launcher YouTube shortcut to open standard `https://www.youtube.com` instead of Chromium-only TV-mode flags.
 
 ## [v2.0.24]
 

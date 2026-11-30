@@ -1,5 +1,5 @@
 /*
- * update - new versions of Chromium NX from its releases on GitHub. See
+ * update - new versions of SwitchFox from its releases on GitHub. See
  * update.c.
  */
 #ifndef GX_UPDATE_H
@@ -8,11 +8,11 @@
 #include <stdint.h>
 
 #define UPDATE_REPO "ipungsx/Firefox2Switch"
-#define UPDATE_IMAGE "firefox-full.ext4"
+#define UPDATE_IMAGE "switchfox.ext4"
 #ifdef __SWITCH2__
-#define UPDATE_PROGRAM "Firefox2Switch2.nro"
+#define UPDATE_PROGRAM "SwitchFox2.nro"
 #else
-#define UPDATE_PROGRAM "Firefox2Switch.nro"
+#define UPDATE_PROGRAM "SwitchFox.nro"
 #endif
 
 /* The image next to the program, against what a release has. */

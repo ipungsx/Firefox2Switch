@@ -94,17 +94,19 @@ int snd_pcm_set_params(struct pcm *pcm, int format, int access, unsigned channel
 	 * does for a mono file: a Discord voice message) or more: refused,
 	 * Chromium played it to nothing, as if it were heard. Mono is played
 	 * on both sides; of more, the first two (front left and right). */
-	if ((format != FORMAT_S16_LE && format != FORMAT_FLOAT_LE) || channels < 1 || channels > 8)
+	if ((format != FORMAT_S16_LE && format != FORMAT_FLOAT_LE) || channels < 1 || channels > 8 || rate < 8000)
 		return -EINVAL;
 	pcm->format = format;
 	pcm->channels = channels;
-	if (!pcm->configured && (pcm->id = gx_audio_stream_open(rate, 2)) < 0)
+	if (!pcm->configured && (pcm->id = gx_audio_stream_open(48000, 2)) < 0)
 		return -EBUSY;
 	pcm->configured = 1;
 	pcm->rate = rate;
 	pcm->buffer = (long)((uint64_t)latency_us * rate / 1000000);
-	if (pcm->buffer < 1024)
-		pcm->buffer = 1024;
+	/* Host audio_pending alone holds AUDIO_AHEAD*AUDIO_CHUNK (3072) frames, so
+	 * keep buffer >= 8192 frames to prevent snd_pcm_avail_update() stalls. */
+	if (pcm->buffer < 8192)
+		pcm->buffer = 8192;
 	pcm->period = pcm->buffer / 4;
 	return 0;
 }
@@ -132,6 +134,15 @@ int snd_pcm_delay(struct pcm *pcm, long *delay)
 	return 0;
 }
 
+static inline int16_t sample_s16(const struct pcm *pcm, const void *frames, unsigned long idx, unsigned ch)
+{
+	unsigned c = ch < pcm->channels ? ch : 0;
+
+	if (pcm->format == FORMAT_FLOAT_LE)
+		return float_to_s16(((const float *)frames)[idx * pcm->channels + c]);
+	return ((const int16_t *)frames)[idx * pcm->channels + c];
+}
+
 long snd_pcm_writei(struct pcm *pcm, const void *frames, unsigned long count)
 {
 	long room = snd_pcm_avail_update(pcm), done;
@@ -142,6 +153,29 @@ long snd_pcm_writei(struct pcm *pcm, const void *frames, unsigned long count)
 		count = room;
 	if (!count)
 		return -EAGAIN;
+	if (pcm->rate != 48000) {
+		int16_t stereo[1024 * 2];
+		unsigned long piece = count > 512 ? 512 : count;
+		unsigned long out_n = (unsigned long)((uint64_t)piece * 48000 / (uint64_t)pcm->rate);
+
+		if (out_n < 1)
+			out_n = 1;
+		if (out_n > 1024)
+			out_n = 1024;
+		for (unsigned long i = 0; i < out_n; i++) {
+			unsigned long src = (unsigned long)((uint64_t)i * piece / out_n);
+
+			if (src >= piece)
+				src = piece - 1;
+			stereo[i * 2] = sample_s16(pcm, frames, src, 0);
+			stereo[i * 2 + 1] = sample_s16(pcm, frames, src, 1);
+		}
+		done = gx_audio_stream_write(pcm->id, stereo, out_n);
+		if (done <= 0)
+			return -EAGAIN;
+		pcm->running = 1;
+		return (long)((uint64_t)done * piece / out_n) ? (long)((uint64_t)done * piece / out_n) : 1;
+	}
 	if (pcm->format == FORMAT_FLOAT_LE) {
 		const float *in = frames;
 		int16_t stereo[1024 * 2];

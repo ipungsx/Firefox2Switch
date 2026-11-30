@@ -1,4 +1,4 @@
-name: Build Firefox2Switch (Native Firefox ESR on LKL+gx)
+name: Build SwitchFox (Native Gecko on LKL+gx)
 
 on:
   push:
@@ -43,7 +43,7 @@ jobs:
               NO_TESTS=1 bash /project/gx/build-pc.sh && \
               NO_TESTS=1 bash /project/gx/build-firefox.sh"
 
-      - name: Build Nintendo Switch Firefox2Switch.nro
+      - name: Build Nintendo Switch SwitchFox.nro
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/project" \
@@ -57,18 +57,18 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p release-out
-          cp gx/dist-nx/switch/Firefox2Switch/Firefox2Switch.nro release-out/Firefox2Switch.nro
-          cp gx/dist-nx/switch/Firefox2Switch/firefox-full.ext4 release-out/firefox-full.ext4
-          NRO_SIZE=$(stat -c%s release-out/Firefox2Switch.nro)
-          NRO_SHA=$(sha256sum release-out/Firefox2Switch.nro | awk '{print $1}')
-          IMG_SIZE=$(stat -c%s release-out/firefox-full.ext4)
-          IMG_SHA=$(sha256sum release-out/firefox-full.ext4 | awk '{print $1}')
+          cp gx/dist-nx/switch/SwitchFox/SwitchFox.nro release-out/SwitchFox.nro
+          cp gx/dist-nx/switch/SwitchFox/switchfox.ext4 release-out/switchfox.ext4
+          NRO_SIZE=$(stat -c%s release-out/SwitchFox.nro)
+          NRO_SHA=$(sha256sum release-out/SwitchFox.nro | awk '{print $1}')
+          IMG_SIZE=$(stat -c%s release-out/switchfox.ext4)
+          IMG_SHA=$(sha256sum release-out/switchfox.ext4 | awk '{print $1}')
           VERSION="${GITHUB_REF_NAME#v}"
           {
             echo "version=${VERSION}"
             echo "tag=${GITHUB_REF_NAME}"
-            echo "file=Firefox2Switch.nro ${NRO_SIZE} ${NRO_SHA}"
-            echo "file=firefox-full.ext4 ${IMG_SIZE} ${IMG_SHA}"
+            echo "file=SwitchFox.nro ${NRO_SIZE} ${NRO_SHA}"
+            echo "file=switchfox.ext4 ${IMG_SIZE} ${IMG_SHA}"
           } > release-out/manifest.txt
           CHANGELOG_SECTION=$(awk -v ver="## [${GITHUB_REF_NAME}]" '
             $0 == ver { found=1; next }
@@ -76,9 +76,9 @@ jobs:
             found { print }
           ' CHANGELOG.md)
           {
-            echo "## Firefox2Switch ${GITHUB_REF_NAME}"
+            echo "## SwitchFox ${GITHUB_REF_NAME}"
             echo ""
-            echo "Native Mozilla Firefox ESR (Debian ARM64 — real Gecko + SpiderMonkey + WebRender) running inside Horizon OS via LKL + gx."
+            echo "Native ARM64 Gecko / SpiderMonkey / WebRender web browser for Nintendo Switch running on Horizon OS via LKL + gx."
             echo ""
             if [ -n "$CHANGELOG_SECTION" ]; then
               echo "### Changelog"
@@ -86,22 +86,22 @@ jobs:
               echo ""
             fi
             echo "### Installation"
-            echo "1. Download \`Firefox2Switch.nro\` and \`firefox-full.ext4\` below (or update directly from the Switch launcher)."
-            echo "2. Copy both files to \`sdmc:/switch/Firefox2Switch/\`."
+            echo "1. Download \`SwitchFox.nro\` and \`switchfox.ext4\` below (or update directly from the SwitchFox launcher)."
+            echo "2. Copy both files to \`sdmc:/switch/SwitchFox/\`."
             echo "3. Launch via **Title Override** or a **39-bit Forwarder** created with **Sphaira** (\`X\` -> Install Forwarder -> Address Space: \`39-bit\` -> Create Forwarder)."
             echo ""
             echo "### Manifest (auto-updater)"
-            echo "file=Firefox2Switch.nro ${NRO_SIZE} ${NRO_SHA}"
-            echo "file=firefox-full.ext4 ${IMG_SIZE} ${IMG_SHA}"
+            echo "file=SwitchFox.nro ${NRO_SIZE} ${NRO_SHA}"
+            echo "file=switchfox.ext4 ${IMG_SIZE} ${IMG_SHA}"
           } > release-notes.md
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Firefox2Switch ${{ github.ref_name }}"
+          name: "SwitchFox ${{ github.ref_name }}"
           body_path: release-notes.md
           files: |
-            release-out/Firefox2Switch.nro
-            release-out/firefox-full.ext4
+            release-out/SwitchFox.nro
+            release-out/switchfox.ext4
             release-out/manifest.txt

@@ -43,7 +43,7 @@
 #include "update.h"
 #include "../version.h"
 
-#define APP_DIR "sdmc:/switch/Firefox2Switch"
+#define APP_DIR "sdmc:/switch/SwitchFox"
 /* Where the releases are: <server><repository>/releases/. A test build is
  * given a server of its own (build-nx.sh, UPDATE_SERVER; or UPDATE_RELEASES,
  * the whole of it; scripts/release.py --local). */
@@ -122,7 +122,7 @@ static CURL *easy(const char *url)
 		return NULL;
 	curl_easy_setopt(c, CURLOPT_URL, url);
 	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);   /* GitHub sends files elsewhere */
-	curl_easy_setopt(c, CURLOPT_USERAGENT, "firefox2switch/" GX_VERSION);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, "switchfox/" GX_VERSION);
 	curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
 	return c;
