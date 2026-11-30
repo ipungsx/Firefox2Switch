@@ -107,11 +107,12 @@ def find_str_va(needle, backtrack_nul=False):
 str_e10s = find_str_va(b"MOZ_FORCE_DISABLE_E10S\x00")
 str_docshell = find_str_va(b"nsDocShellLoadState must be sent over PContent", backtrack_nul=True)
 str_streamtrans = find_str_va(b"StreamTrans\x00")
+str_navtrav = find_str_va(b"PContent::Msg_DispatchNavigateToTraversable\x00")
 
 targets_by_page = {}
-for name, tva in [("e10s", str_e10s), ("docshell", str_docshell), ("streamtrans", str_streamtrans)]:
+for name, tva in [("e10s", str_e10s), ("docshell", str_docshell), ("streamtrans", str_streamtrans), ("navtrav", str_navtrav)]:
     targets_by_page.setdefault(tva & ~0xfff, []).append((name, tva & 0xfff))
-refs = {"e10s": [], "docshell": [], "streamtrans": []}
+refs = {"e10s": [], "docshell": [], "streamtrans": [], "navtrav": []}
 
 for i in range(0, text_sz - 16, 4):
     insn = struct.unpack_from("<I", data, text_off + i)[0]
@@ -280,6 +281,28 @@ for k in range(0, 20):
         break
 assert sitl_patched, "Failed to patch nsThreadPool::SetIdleThreadLimit"
 
+# --- Patch 4: IProtocol::ChannelSend NULL this guard (single-process PContent crash at far 0x15) ---
+assert len(refs["navtrav"]) >= 1, "Failed to locate Msg_DispatchNavigateToTraversable refs"
+cs_set = set()
+for npc in refs["navtrav"]:
+    for fwd in range(1, 32):
+        tgt = decode_bl(npc + fwd * 4, rd32(npc + fwd * 4))
+        if tgt is not None and rd32(tgt + 0x18) == 0x39405413 and rd32(tgt + 0x1c) == 0x7100067f:
+            cs_set.add(tgt)
+            break
+assert len(cs_set) == 1, f"Expected 1 IProtocol::ChannelSend, got {[hex(x) for x in cs_set]}"
+cs_va = next(iter(cs_set))
+assert rd32(cs_va + 0x20) == 0x540001a1 and rd32(cs_va + 0x70) == 0x54000081, "Unexpected ChannelSend layout"
+wr32(cs_va + 0x08, 0x52800013)  # mov w19, #0
+wr32(cs_va + 0x0c, 0xb4000240)  # cbz x0, +0x48 (epilogue returning false)
+wr32(cs_va + 0x10, 0x39405413)  # ldrb w19, [x0, #0x15]
+wr32(cs_va + 0x14, 0x7100067f)  # cmp w19, #1
+wr32(cs_va + 0x18, 0x540001e1)  # b.ne +0x3c (epilogue returning false)
+wr32(cs_va + 0x1c, 0xd503201f)  # nop
+wr32(cs_va + 0x20, 0xd503201f)  # nop
+wr32(cs_va + 0x70, 0xd503201f)  # nop (skip stack_chk_fail since prologue canary slot reused)
+print(f"Patched libxul.so IProtocol::ChannelSend NULL guard at {hex(cs_va)}")
+
 open(path, "wb").write(data)
 PY
 	mkdir -p "$ROOT/usr/lib/firefox-esr/defaults/pref" "$ROOT/etc/firefox-esr"
@@ -314,6 +337,7 @@ pref("media.utility-vorbis.enabled", false);
 pref("media.utility-wav.enabled", false);
 pref("media.audioipc.pool_size", 1);
 pref("network.process.enabled", false);
+pref("security.sandbox.content.level", 0);
 pref("security.sandbox.gmp.level", 0);
 pref("security.sandbox.rdd.level", 0);
 pref("security.sandbox.socket.level", 0);

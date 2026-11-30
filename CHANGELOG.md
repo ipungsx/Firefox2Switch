@@ -2,6 +2,15 @@
 
 All notable changes to **Firefox2Switch** are documented in this file.
 
+## [v2.0.24]
+
+### Fixed
+- **96-thread exhaustion (`0x10801` -> `MOZ_CRASH(nsThreadPool::PutEvent())`) caused by forced AudioIPC sandbox**:
+  - **Root cause**: `gx/host_nx.c` did not pass `MOZ_DISABLE_CONTENT_SANDBOX=1` in `guest_env[]` and `security.sandbox.content.level` was unset, causing `CubebUtils` to override `media.cubeb.sandbox = false` (*"content sandbox enabled - forcing true"*) and spawn 5 unnecessary `AudioIPC` threads during playback.
+  - Added `MOZ_DISABLE_CONTENT_SANDBOX=1` (plus GMP/RDD/Socket/Utility sandbox disables) to `guest_env[]` in `gx/host_nx.c` and `security.sandbox.content.level = 0` in `gx/build-firefox.sh`, immediately freeing 5 Horizon OS threads during video/audio playback.
+- **Single-process `PContent` NULL actor crash (`IProtocol::ChannelSend` at `far 0x15` via `PContent::Msg_DispatchNavigateToTraversable`)**:
+  - Patched `IProtocol::ChannelSend()` in `libxul.so` (`gx/build-firefox.sh`) to return `false` safely when `this == NULL`, preventing single-process navigation IPC calls from dereferencing offset `+0x15` on a null `ContentParent`.
+
 ## [v2.0.23]
 
 ### Fixed
