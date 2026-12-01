@@ -2,6 +2,11 @@
 
 A native **Gecko / SpiderMonkey / WebRender** web browser for the Nintendo Switch (Homebrew `.nro`), running ARM64 Firefox ESR directly on Horizon OS.
 
+<p align="center">
+  <img src="docs/screenshots/launcher.jpg" alt="SwitchFox Launcher" width="420" />
+  <img src="docs/screenshots/browser.jpg" alt="SwitchFox Browser" width="420" />
+</p>
+
 ## Overview
 
 SwitchFox does **not** use the Nintendo Switch's built-in WebKit applet. Instead, it embeds a Linux kernel as a library (**LKL**) inside the `.nro` and executes an unmodified **Debian ARM64 Firefox ESR** binary natively (ARM64-on-ARM64) through the `gx` ELF loader and Wayland compositor, bridged directly to Switch graphics, audio, touch, and controller input.
