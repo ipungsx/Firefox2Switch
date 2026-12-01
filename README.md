@@ -1,5 +1,9 @@
 # SwitchFox
 
+Buy me a coffee, and support my next project, Thanks
+
+https://ko-fi.com/ipungsx https://saweria.co/ipungsx
+
 A native **Gecko / SpiderMonkey / WebRender** web browser for the Nintendo Switch (Homebrew `.nro`), running ARM64 Firefox ESR directly on Horizon OS.
 
 <p align="center">
