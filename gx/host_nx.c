@@ -813,7 +813,7 @@ static size_t page_of(void *addr) { return ((uint8_t *)addr - arena) / GX_PAGE; 
  * small ones from the bottom: memory that is given back in pieces of every
  * size otherwise leaves the pool, and with it the heap it is made of, cut
  * into thousands of runs the kernel keeps a record of each. */
-#define POOL_LARGE 64   /* pages: the unit data is committed by (gmem.c) */
+#define POOL_LARGE 256  /* pages (1 MB): the unit data is committed by (gmem.c) */
 
 static size_t pool_take(size_t n, size_t *first)
 {

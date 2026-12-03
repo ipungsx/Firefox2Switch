@@ -2,6 +2,12 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.1.4]
+
+### Fixed
+- **Horizon OS memory-record exhaustion (`9940` blocks) / SpiderMonkey GC OOM crash on long sessions**:
+  - Aligned `POOL_LARGE` in `gx/host_nx.c` from `64` pages (256 KB) to `256` pages (1 MB) to match `DATA_UNIT` (`1 MB`) in `gx/gmem.c` and SpiderMonkey/mozjemalloc 1 MB chunks, preventing 256–768 KB allocations from fragmenting the top of the Switch 1 memory pool into thousands of tiny kernel `KMemoryBlock` mappings.
+
 ## [v2.1.3]
 
 ### Changed
