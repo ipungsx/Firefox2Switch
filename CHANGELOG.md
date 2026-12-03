@@ -2,6 +2,15 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.1.5]
+
+### Fixed
+- **Horizon OS 96-thread exhaustion on long sessions (up to 53+ minutes)**:
+  - Tightened `libxul.so` Patch 3 in `gx/build-firefox.sh` to cap `nsThreadPool` (`mThreadLimit` and `SetThreadLimit`) from `<= 2` down to `<= 1` thread per pool, permanently freeing 6–10 Horizon OS threads that `Main Thread` and `IPDL Background` previously spawned for duplicate pool workers.
+- **Long-session RAM pressure & `KMemoryBlock` exhaustion (`MADV_DONTNEED` retention)**:
+  - Decommitted whole aligned 1 MB `DATA_UNIT` blocks on `MADV_DONTNEED` for private RW data in `gx/gmem.c` with transparent zero-filled demand-recommit in `gmem_fault()` and `gmem_accessible()`, reclaiming both pool RAM and Horizon kernel memory records.
+  - Tightened Firefox RAM cache and GC limits in `gx/build-firefox.sh` (`browser.cache.memory.capacity = 32 MB`, `image.mem.surfacecache.max_size_kb = 32 MB`, `media.memory_cache_max_size = 16 MB`, `javascript.options.mem.high_water_mark = 32`, `browser.tabs.unloadOnLowMemory = true`).
+
 ## [v2.1.4]
 
 ### Fixed
