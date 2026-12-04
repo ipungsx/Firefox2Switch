@@ -457,14 +457,6 @@ static int is_wx(uint8_t state)
 	return (state & (PG_USED | PG_SHARED | PG_COPY | PG_HOLE | PG_PROT)) == (PG_USED | WX_PROT);
 }
 
-/* Private anonymous data decommitted by MADV_DONTNEED while still accessible
- * to the guest: recommitted zero-filled on first touch in gmem_fault(). */
-static int is_lazy_data(uint8_t state)
-{
-	return (state & (PG_USED | PG_COMMITTED | PG_SHARED | PG_COPY | PG_HOLE | GX_PROT_EXEC)) == PG_USED &&
-	       (state & PG_PROT);
-}
-
 /* What is known of the page at addr, for a host to say when a fault there is
  * not understood: the bits of page_state[], or -1 outside the arena. */
 int gmem_page_state(uint64_t addr)
@@ -524,28 +516,6 @@ int gmem_fault(uint64_t addr, int exec)
 		wx_ns += t1;
 		if (t1 > wx_ns_max)
 			wx_ns_max = t1;
-	} else if (!exec && is_lazy_data(page_state[at])) {
-		first = at & ~(DATA_UNIT / GX_PAGE - 1);
-		end = first + DATA_UNIT / GX_PAGE;
-		if (end > arena_size / GX_PAGE)
-			end = arena_size / GX_PAGE;
-		ret = 1;
-		for (uint64_t p = first, q; p < end; p = q) {
-			uint8_t state = page_state[p];
-			void *run = arena + p * GX_PAGE;
-
-			for (q = p; q < end && page_state[q] == state; q++)
-				;
-			if (!is_lazy_data(state))
-				continue;
-			if (commit_host(run, (q - p) * GX_PAGE, DATA_PROT)) {
-				if (at >= p && at < q)
-					ret = 0;
-				continue;
-			}
-			memset(&page_state[p], state | PG_COMMITTED, q - p);
-			count_committed(q - p, q);
-		}
 	}
 	host_lock_release(lock);
 	return ret;
@@ -1606,7 +1576,7 @@ long gmem_mprotect(uint64_t addr, uint64_t len, int prot)
 			memset(&page_state[p], PG_USED | WX_PROT | (page_state[p] & PG_COMMITTED), q - p);
 		} else if (!(page_state[p] & PG_COMMITTED)) {
 			if (!(prot & PG_PROT))
-				memset(&page_state[p], PG_USED, q - p);   /* reserved it was, reserved it stays */
+				;   /* reserved it was, reserved it stays */
 			else if (is_data(run_addr, prot) ? commit_data(run_addr, (q - p) * GX_PAGE, prot)
 							 : commit(run_addr, (q - p) * GX_PAGE, prot))
 				ret = -GX_ENOMEM;
@@ -1631,31 +1601,18 @@ long gmem_mprotect(uint64_t addr, uint64_t len, int prot)
 }
 
 /*
- * Data the guest let go via MADV_DONTNEED: whole 1 MB units go back to the
- * host (freeing both RAM and Horizon KMemoryBlock records) and are recommitted
- * zero-filled on demand in gmem_fault() (for accessible RW pages) or on
- * mprotect() (for PROT_NONE pages). Partial edges are cleared and kept so
- * host mappings are never split below DATA_UNIT.
+ * Data the guest made inaccessible and let go (how PartitionAlloc decommits),
+ * when memory is short: the units of it that are whole go back to the host and
+ * become a reservation again, and the rest is cleared and kept (giving back
+ * less than a unit would cut the host's mappings in pieces, see DATA_UNIT).
+ * The guest only uses it again by making it accessible, which commits it anew
+ * (commit_data()). What is still accessible is only cleared: the guest may
+ * touch it at any time, and nothing would commit it then.
  */
-static void release_data(uint64_t p, uint64_t q, uint8_t keep_prot)
+static void release_data(uint64_t p, uint64_t q)
 {
 	const uint64_t unit = DATA_UNIT / GX_PAGE;
 
-	/* For accessible RW data (mozjemalloc purges after a 4-16 KB chunk header),
-	 * decommit any contiguous >= 256 KB (64-page) run directly so freed chunks
-	 * actually return RAM and Horizon KMemoryBlock records. */
-	if ((keep_prot & GX_PROT_WRITE) && q - p >= 64) {
-		uint64_t a = (uint64_t)arena + p * GX_PAGE;
-		uint64_t len = (q - p) * GX_PAGE;
-
-		if (!image_of(a) && !image_of(a + len - 1)) {
-			host_decommit((void *)a, len);
-			memset(&page_state[p], PG_USED | (keep_prot & PG_PROT), q - p);
-			count_committed(-(int64_t)(q - p), 0);
-			madv_released += q - p;
-			return;
-		}
-	}
 	while (p < q) {
 		uint64_t u = (p + unit) & ~(unit - 1);
 		uint64_t a = (uint64_t)arena + p * GX_PAGE;
@@ -1665,15 +1622,12 @@ static void release_data(uint64_t p, uint64_t q, uint8_t keep_prot)
 		if (!(p & (unit - 1)) && u - p == unit && !image_of(a) &&
 		    !image_of(a + DATA_UNIT - 1)) {
 			host_decommit((void *)a, DATA_UNIT);
-			memset(&page_state[p], PG_USED | (keep_prot & PG_PROT), unit);
+			memset(&page_state[p], PG_USED, unit);
 			count_committed(-(int64_t)unit, 0);
 			madv_released += unit;
 		} else {
 			memset((void *)a, 0, (u - p) * GX_PAGE);
-			if (keep_prot & GX_PROT_WRITE)
-				madv_kept_rw += u - p;
-			else
-				madv_kept_none += u - p;
+			madv_kept_none += u - p;
 		}
 		p = u;
 	}
@@ -1710,10 +1664,7 @@ long gmem_madvise(uint64_t addr, uint64_t len, int advice)
 			count_committed(-(int64_t)(q - p), 0);
 			madv_wx += q - p;
 		} else if (low && !(state & PG_PROT) && is_data((uint64_t)arena + p * GX_PAGE, 0)) {
-			release_data(p, q, 0);
-		} else if ((state & GX_PROT_WRITE) && !(state & GX_PROT_EXEC) &&
-			   q - p >= 64 && is_data((uint64_t)arena + p * GX_PAGE, 0)) {
-			release_data(p, q, state & PG_PROT);
+			release_data(p, q);
 		} else if (state & GX_PROT_WRITE) {
 			/* Cleared and kept. */
 			memset(arena + p * GX_PAGE, 0, (q - p) * GX_PAGE);
@@ -1734,21 +1685,15 @@ long gmem_madvise(uint64_t addr, uint64_t len, int advice)
 
 int gmem_accessible(uint64_t addr, uint64_t len, int write)
 {
-	uint8_t prot_need = write ? GX_PROT_WRITE : GX_PROT_READ;
-	uint8_t need = PG_COMMITTED | prot_need;
+	uint8_t need = PG_COMMITTED | (write ? GX_PROT_WRITE : GX_PROT_READ);
 
 	if (!len || !in_arena(addr, 1))
 		return 1;   /* not ours to judge: the host's own memory */
 	if (!in_arena(addr, len))
 		return 0;
-	for (uint64_t p = page_of(addr); p <= page_of(addr + len - 1); p++) {
-		if ((page_state[p] & need) == need || is_wx(page_state[p]))
-			continue;
-		if (is_lazy_data(page_state[p]) && (page_state[p] & prot_need) &&
-		    gmem_fault((uint64_t)arena + p * GX_PAGE, 0))
-			continue;
-		return 0;
-	}
+	for (uint64_t p = page_of(addr); p <= page_of(addr + len - 1); p++)
+		if ((page_state[p] & need) != need && !is_wx(page_state[p]))
+			return 0;
 	return 1;
 }
 

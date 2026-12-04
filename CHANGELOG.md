@@ -2,6 +2,12 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.1]
+
+### Fixed
+- **Immediate startup crash (`SIGSEGV` at `libxul.so + 0x6a52d30`) introduced in `v2.2.0`**:
+  - Reverted the experimental `MADV_DONTNEED` lazy RW decommit path in `gx/gmem.c` back to its stable zero-in-place behavior while keeping **Mesa 26.3.1**, the portrait mode fix, the Mesa thread budget, and the `v2.1.5` Firefox RAM/thread optimizations.
+
 ## [v2.2.0]
 
 ### Big Update: Mesa 26.3.1 GPU Stack
