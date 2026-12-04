@@ -6331,6 +6331,9 @@ int main(int argc, char **argv)
 		setvbuf(log_file, NULL, _IOFBF, 64 << 10);
 	booster_start();   /* its thread logs: once there is a log */
 	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
+#ifndef __SWITCH2__
+	setenv("MESA_SWITCH_GLTHREAD", "0", 0);
+#endif
 #ifdef __SWITCH2__
 	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,
 	 * with its EGL messages in full, while EGL on the Switch 2 is new. */

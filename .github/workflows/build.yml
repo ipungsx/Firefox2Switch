@@ -2,7 +2,7 @@ name: Build SwitchFox (Native Gecko on LKL+gx)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, exp/mesa-switch ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
@@ -33,6 +33,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/work"
           git clone --depth 1 https://github.com/lkl/linux.git "$RUNNER_TEMP/work/linux"
 
+      - name: Clone mesa-switch (Mesa 26.3.1 for Horizon OS)
+        run: |
+          git clone --depth 1 https://github.com/danfromtico/mesa-switch.git "$RUNNER_TEMP/work/mesa-switch"
+
       - name: Build LKL, gx sysroot, and firefox-full-switch.ext4
         run: |
           docker run --rm \
@@ -43,15 +47,27 @@ jobs:
               NO_TESTS=1 bash /project/gx/build-pc.sh && \
               NO_TESTS=1 bash /project/gx/build-firefox.sh"
 
-      - name: Build Nintendo Switch SwitchFox.nro
+      - name: Build mesa-switch OpenGL SDK & Nintendo Switch SwitchFox.nro
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/project" \
             -v "$RUNNER_TEMP/work:/work" \
             devkitpro/devkita64:latest bash -c "set -eu; \
-              apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 git && \
+              apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 python3-mako python3-yaml meson ninja-build git && \
+              dkp-pacman -Sy --noconfirm --needed switch-expat switch-zstd switch-zlib && \
               git config --global --add safe.directory '*' && \
-              bash /project/gx/build-nx.sh"
+              cd /work/mesa-switch && \
+              MESA_GLES1=disabled bash ./build-opengl.sh && \
+              ls -la /work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch/lib && \
+              MESA_SWITCH_SDK=/work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch bash /project/gx/build-nx.sh"
+
+      - name: Upload SwitchFox.nro test artifact (mesa-switch)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchFox-mesa-switch
+          path: |
+            gx/dist-nx/switch/SwitchFox/SwitchFox.nro
+          retention-days: 7
 
       - name: Prepare Release assets and checksums
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
