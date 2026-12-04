@@ -2,6 +2,21 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.0]
+
+### Big Update: Mesa 26.3.1 GPU Stack
+- **Upgraded Switch 1 GPU driver to Mesa 26.3.1 (`danfromtico/mesa-switch` Gallium NVC0)**:
+  - Replaced legacy devkitPro Mesa 20.x (`libdrm_nouveau`) with statically linked **Mesa 26.3.1** (OpenGL ES 3.2 / EGL 1.4 on Tegra X1 `GM20B` directly over `libnx` Horizon syncpoints and unified memory).
+  - Significantly improves **Hardware WebRender (EGL/GPU)** shader compilation, rendering stability, and 60 FPS cursor smoothness on Switch 1.
+
+### Fixed
+- **Portrait mode (`720x1280`) crash/freeze in Hardware WebRender on Mesa 26.3.1**:
+  - Unified Switch 1 portrait presentation in `gx/host_nx.c` (`gl_screen()`) and `gx/glwin.c` (`compose()`) to keep the Horizon `NWindow` flat (`1280x720`) while rotating the tall `720x1280` Pbuffer canvas onto it, avoiding invalid `1280x1280` NWindow dimensions rejected by Mesa 26.3.1.
+- **Horizon OS 96-thread exhaustion in Hardware WebRender (`92` guest/host + `4` Mesa internal threads)**:
+  - Disabled Mesa background threads on Switch 1 (`MESA_SWITCH_GLTHREAD=0`, `MESA_SHADER_CACHE_DISABLE=1`, `GALLIUM_THREAD=0`) in `gx/host_nx.c`, lowered the Hardware WebRender worker-pool thread budget to `72` to leave full headroom for critical threads, and added `glean.` telemetry threads to the non-critical pool budget in `gx/gsys.c`.
+- **Long-session OOM & `KMemoryBlock` exhaustion from `mozjemalloc` `MADV_DONTNEED` purges**:
+  - Updated `release_data()` and `gmem_madvise()` in `gx/gmem.c` to decommit any contiguous `>= 256 KB` (`64`-page) private RW `MADV_DONTNEED` run without requiring 1 MB alignment (since `mozjemalloc` purges start after a 4–16 KB chunk header), reclaiming hundreds of megabytes of RAM and Horizon kernel memory records with transparent zero-filled demand-recommit in `gmem_fault()` and `gmem_accessible()`.
+
 ## [v2.1.5]
 
 ### Fixed

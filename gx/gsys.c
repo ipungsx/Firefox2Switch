@@ -328,6 +328,7 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 		    strncmp(self->name, "SSL Cert", 8) == 0 ||
 		    strncmp(self->name, "MediaPD", 7) == 0 ||
 		    strncmp(self->name, "ImgDecoder", 10) == 0 ||
+		    strncmp(self->name, "glean.", 6) == 0 ||
 		    strncmp(self->name, "pool-", 5) == 0) {
 			pool_caller = 1;
 		} else if (strncmp(self->name, "MediaSu", 7) == 0 &&

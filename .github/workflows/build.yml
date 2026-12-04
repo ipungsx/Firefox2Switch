@@ -2,7 +2,7 @@ name: Build SwitchFox (Native Gecko on LKL+gx)
 
 on:
   push:
-    branches: [ main, exp/mesa-switch ]
+    branches: [ main ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
