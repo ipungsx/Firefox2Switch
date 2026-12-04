@@ -168,7 +168,7 @@ else
 	if [ -n "${MESA_SWITCH_SDK:-}" ]; then
 		PLATFORM="$PLATFORM -I$GLLIBS/include"
 		GL_LINK="-Wl,--start-group $(PKG_CONFIG_LIBDIR=$GLLIBS/lib/pkgconfig:$PORTLIBS/lib/pkgconfig \
-			$PORTLIBS/bin/aarch64-none-elf-pkg-config --libs --static egl glesv2) -Wl,--end-group"
+			$PORTLIBS/bin/aarch64-none-elf-pkg-config --libs --static egl glesv2) -lzstd -Wl,--end-group"
 		GL_NM="$GLLIBS/lib/libEGL.a $GLLIBS/lib/libGLESv2.a"
 	else
 		GL_LINK="-lEGL -lGLESv2 -lglapi -ldrm_nouveau"
