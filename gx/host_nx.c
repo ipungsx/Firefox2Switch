@@ -1876,7 +1876,7 @@ static int start_thread(void (*fn)(void *), void *arg, size_t stack)
 	 * a few tabs with Discord's workers went past them: refused, its
 	 * pthread_create() failed and it ended. Its pools give back the
 	 * threads they no longer use: one of them is waited for, a while. */
-	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 160; tries++) {
+	for (int tries = 0; rc == 0x10801 /* the kernel's LimitReached */ && tries < 30; tries++) {
 		if (!tries) {
 			static int dumped;
 			host_log("gx: no thread left (%d of them): waiting for one\n", count_threads());
@@ -2300,15 +2300,19 @@ static void *gl_screen(void *dpy, void *config)
 
 	/* Keep the NWindow flat (landscape) in portrait mode: the guest renders
 	 * into a tall Pbuffer canvas (CANVAS_APART) and glwin.c rotates it onto
-	 * the flat screen, avoiding >1080px NWindow heights rejected by Mesa 26.3.1. */
-	nwindowReleaseBuffers(win);
-	nwindowSetTransform(win, 0);
-	if (portrait) {
-		nwindowSetDimensions(win, h, w);
-		nwindowSetCrop(win, 0, 0, h, w);
-	} else {
-		nwindowSetDimensions(win, w, h);
-		nwindowSetCrop(win, 0, 0, w, h);
+	 * the flat screen, avoiding >1080px NWindow heights rejected by Mesa 26.3.1.
+	 * Only release/reconfigure NWindow buffers when dimensions actually change;
+	 * calling nwindowReleaseBuffers on same-size recovery can trigger 0x300b. */
+	static u32 last_nw, last_nh;
+	u32 nw = portrait ? h : w, nh = portrait ? w : h;
+
+	if (nw != last_nw || nh != last_nh) {
+		nwindowReleaseBuffers(win);
+		nwindowSetTransform(win, 0);
+		nwindowSetDimensions(win, nw, nh);
+		nwindowSetCrop(win, 0, 0, nw, nh);
+		last_nw = nw;
+		last_nh = nh;
 	}
 	window_surface = eglCreateWindowSurface(dpy, config, win, NULL);
 	/* Refused while the window's buffers are not all back from the old
@@ -4164,7 +4168,7 @@ void host_present(const uint8_t *pixels, int width, int height, int stride)
 	static int room;
 	static int wl_has_egl;
 
-	if (window_surface != EGL_NO_SURFACE || __atomic_load_n(&swkbd_open, __ATOMIC_SEQ_CST))
+	if (glwin_active() || __atomic_load_n(&swkbd_open, __ATOMIC_SEQ_CST))
 		return;
 	if (!pixels) {
 		if (wl_has_egl && sw_has_frame && __atomic_exchange_n(&sw_repaint_needed, 0, __ATOMIC_SEQ_CST))

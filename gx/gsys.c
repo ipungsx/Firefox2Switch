@@ -340,6 +340,9 @@ static long do_clone(struct gx_frame *f, struct gx_thread *self)
 			   has_live_thread_prefix("SSL Cert", 8) &&
 			   has_live_thread_prefix("StreamTrans", 11)) {
 			pool_caller = 1;
+		} else if (strncmp(self->name, "QuotaManager", 12) == 0 &&
+			   has_live_thread_prefix("Indexed", 7)) {
+			pool_caller = 1;
 		}
 	}
 	critical = !pool_caller;

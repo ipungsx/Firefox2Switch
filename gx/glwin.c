@@ -100,10 +100,13 @@ static void *canvas;
 static void *screen_config;   /* what the screen was made with: to make it again, turned */
 static int screen_portrait;   /* how the screen is made now (wl.h) */
 static int screen_w, screen_h;   /* and its size in pixels */
-static int ready, failed, opaque;
+static int ready, failed, opaque, prepare_fails;
+static void *repaint_ctx;
+static int repaint_set_up;
 
 /* The host's functions, found by name once. */
 static void *(*CreateContext)(void *, void *, void *, const int32_t *);
+static unsigned (*DestroyContext)(void *, void *);
 static unsigned (*MakeCurrent)(void *, void *, void *, void *);
 static void *(*GetCurrentContext)(void);
 static void *(*GetCurrentSurface)(int32_t);
@@ -152,7 +155,7 @@ static int find_functions(void)
 		const char *name;
 		void *slot;
 	} wanted[] = {
-		{ "eglCreateContext", &CreateContext },
+		{ "eglCreateContext", &CreateContext }, { "eglDestroyContext", &DestroyContext },
 		{ "eglMakeCurrent", &MakeCurrent }, { "eglGetCurrentContext", &GetCurrentContext },
 		{ "eglGetCurrentSurface", &GetCurrentSurface }, { "eglSwapBuffers", &SwapBuffers },
 		{ "eglDestroySurface", &DestroySurface }, { "eglCreatePbufferSurface", &CreatePbufferSurface },
@@ -244,15 +247,18 @@ static int prepare(void *dpy, void *config)
 
 		if (context && ready) {
 			MakeCurrent(dpy, NULL, NULL, NULL);
-			if (MakeCurrent(dpy, screen, screen, context))
+			if (MakeCurrent(dpy, screen, screen, context)) {
+				prepare_fails = 0;
 				return 0;
+			}
 			err = GetError();
 		}
 		host_log("gx: gl: cannot draw on the screen (%#x)\n", err);
-		if (!ready || (err != 0x300b && err != 0x300d))
+		if (!ready || (err != 0x300b && err != 0x300d) || ++prepare_fails >= 3)
 			failed = 1;
 		return -1;
 	}
+	prepare_fails = 0;
 	if (ready)
 		return 0;
 	ready = 1;
@@ -430,6 +436,11 @@ static int turn_screen(void *dpy, void **was_draw, void **was_read)
 	if (context && MakeCurrent(dpy, screen, screen, context))
 		Finish();
 	MakeCurrent(dpy, NULL, NULL, NULL);
+	if (repaint_ctx) {
+		DestroyContext(dpy, repaint_ctx);
+		repaint_ctx = NULL;
+		repaint_set_up = 0;
+	}
 	if (canvas && canvas != screen)
 		DestroySurface(dpy, canvas);
 	canvas = NULL;
@@ -659,29 +670,28 @@ int glwin_repaint(void)
 {
 	static const int32_t version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 	static const float corners[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
-	static void *own;
-	static int set_up, broken;
+	static int broken;
 	int done = 0;
 
 	if (broken || !ready || failed || !last_dpy || !screen_config)
 		return 0;
 	lock(1);
 	if (canvas && canvas != screen && screen && context) {
-		if (!own && !(own = CreateContext(last_dpy, screen_config, context, version))) {
+		if (!repaint_ctx && !(repaint_ctx = CreateContext(last_dpy, screen_config, context, version))) {
 			host_log("gx: gl: no context to show the pointer apart (%#x)\n", GetError());
 			broken = 1;
-		} else if (!MakeCurrent(last_dpy, screen, screen, own)) {
+		} else if (!MakeCurrent(last_dpy, screen, screen, repaint_ctx)) {
 			host_log("gx: gl: the pointer cannot be shown apart (%#x)\n", GetError());
 			broken = 1;
 		} else {
-			if (!set_up) {
+			if (!repaint_set_up) {
 				/* What prepare() set in our other context: the
 				 * program is shared, the rest is the context's. */
 				UseProgram(program);
 				VertexAttribPointer(0, 2, GL_FLOAT, 0, 0, corners);
 				EnableVertexAttribArray(0);
 				BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-				set_up = 1;
+				repaint_set_up = 1;
 			}
 			compose();
 			/* A screen lost here is the guest's to make again: its
@@ -692,6 +702,16 @@ int glwin_repaint(void)
 	}
 	lock(0);
 	return done;
+}
+
+int glwin_active(void)
+{
+	if (failed || !screen)
+		return 0;
+	for (int i = 0; i < MAX_WINDOWS; i++)
+		if (windows[i].used)
+			return 1;
+	return 0;
 }
 
 void *glwin_create(void *dpy, void *config, void *guest_window)

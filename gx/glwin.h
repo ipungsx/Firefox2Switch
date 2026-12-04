@@ -58,5 +58,6 @@ void *glwin_surface(void *surface);
  * pointer, the overlay), from the windows' last pictures: for a host thread,
  * while the guest has not drawn. 1 if it was shown. */
 int glwin_repaint(void);
+int glwin_active(void);
 
 #endif
