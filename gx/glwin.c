@@ -455,12 +455,21 @@ static void compose(void)
 	 * top as it is held flat (gl_screen()); the picture is turned there,
 	 * its top to the left. A TV shows no picture the console turns
 	 * itself, and one taller than it. */
+#ifdef __SWITCH2__
 	if (screen_portrait) {
-		/* The screen stays flat (landscape), and the tall Pbuffer canvas is
-		 * rotated a quarter-turn onto it. */
+		/* The screen is as the console is held flat (1920 x 1080), the
+		 * window drawn in it turned the same way. */
 		Viewport(0, 0, screen_h, screen_w);
 		Uniform4f(turn, 0, -1, 1, 0);
 	} else {
+#else
+	if (screen_portrait) {
+		int side = screen_h > screen_w ? screen_h : screen_w;
+
+		Viewport(0, side - screen_w, screen_h, screen_w);
+		Uniform4f(turn, 0, -1, 1, 0);
+	} else {
+#endif
 		Viewport(0, 0, screen_w, screen_h);
 		Uniform4f(turn, 1, 0, 0, 1);
 	}
