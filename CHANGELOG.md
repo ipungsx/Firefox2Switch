@@ -2,12 +2,6 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
-## [v2.2.1]
-
-### Fixed
-- **Immediate startup crash (`SIGSEGV` at `libxul.so + 0x6a52d30`) introduced in `v2.2.0`**:
-  - Reverted the experimental `MADV_DONTNEED` lazy RW decommit path in `gx/gmem.c` back to its stable zero-in-place behavior while keeping **Mesa 26.3.1**, the portrait mode fix, the Mesa thread budget, and the `v2.1.5` Firefox RAM/thread optimizations.
-
 ## [v2.2.0]
 
 ### Big Update: Mesa 26.3.1 GPU Stack
@@ -18,19 +12,10 @@ All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in
 ### Fixed
 - **Portrait mode (`720x1280`) crash/freeze in Hardware WebRender on Mesa 26.3.1**:
   - Unified Switch 1 portrait presentation in `gx/host_nx.c` (`gl_screen()`) and `gx/glwin.c` (`compose()`) to keep the Horizon `NWindow` flat (`1280x720`) while rotating the tall `720x1280` Pbuffer canvas onto it, avoiding invalid `1280x1280` NWindow dimensions rejected by Mesa 26.3.1.
-- **Horizon OS 96-thread exhaustion in Hardware WebRender (`92` guest/host + `4` Mesa internal threads)**:
+- **Horizon OS 96-thread headroom in Hardware WebRender**:
   - Disabled Mesa background threads on Switch 1 (`MESA_SWITCH_GLTHREAD=0`, `MESA_SHADER_CACHE_DISABLE=1`, `GALLIUM_THREAD=0`) in `gx/host_nx.c`, lowered the Hardware WebRender worker-pool thread budget to `72` to leave full headroom for critical threads, and added `glean.` telemetry threads to the non-critical pool budget in `gx/gsys.c`.
-- **Long-session OOM & `KMemoryBlock` exhaustion from `mozjemalloc` `MADV_DONTNEED` purges**:
-  - Updated `release_data()` and `gmem_madvise()` in `gx/gmem.c` to decommit any contiguous `>= 256 KB` (`64`-page) private RW `MADV_DONTNEED` run without requiring 1 MB alignment (since `mozjemalloc` purges start after a 4–16 KB chunk header), reclaiming hundreds of megabytes of RAM and Horizon kernel memory records with transparent zero-filled demand-recommit in `gmem_fault()` and `gmem_accessible()`.
-
-## [v2.1.5]
-
-### Fixed
-- **Horizon OS 96-thread exhaustion on long sessions (up to 53+ minutes)**:
-  - Tightened `libxul.so` Patch 3 in `gx/build-firefox.sh` to cap `nsThreadPool` (`mThreadLimit` and `SetThreadLimit`) from `<= 2` down to `<= 1` thread per pool, permanently freeing 6–10 Horizon OS threads that `Main Thread` and `IPDL Background` previously spawned for duplicate pool workers.
-- **Long-session RAM pressure & `KMemoryBlock` exhaustion (`MADV_DONTNEED` retention)**:
-  - Decommitted whole aligned 1 MB `DATA_UNIT` blocks on `MADV_DONTNEED` for private RW data in `gx/gmem.c` with transparent zero-filled demand-recommit in `gmem_fault()` and `gmem_accessible()`, reclaiming both pool RAM and Horizon kernel memory records.
-  - Tightened Firefox RAM cache and GC limits in `gx/build-firefox.sh` (`browser.cache.memory.capacity = 32 MB`, `image.mem.surfacecache.max_size_kb = 32 MB`, `media.memory_cache_max_size = 16 MB`, `javascript.options.mem.high_water_mark = 32`, `browser.tabs.unloadOnLowMemory = true`).
+- **Restored proven `v2.1.4` Firefox rootfs (`switchfox.ext4`) & `gx/gmem.c` stability**:
+  - Kept the battle-tested `v2.1.4` `nsThreadPool <= 2` / memory config and `gx/gmem.c` implementation to avoid startup regressions.
 
 ## [v2.1.4]
 
