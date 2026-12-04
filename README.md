@@ -79,6 +79,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release notes and version history.
 ## Credits & License
 
 - Built upon the **LKL + `gx`** architecture adapted from [shodowlo/chromium-nx](https://github.com/shodowlo/chromium-nx) and [mnnobre/lkl-switch](https://github.com/mnnobre/lkl-switch).
+- GPU / OpenGL ES 3.2 & EGL driver for Nintendo Switch (Horizon OS) powered by **Mesa 26.3.1** from [danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) (MIT).
 - Powered by upstream [Mozilla Firefox ESR](https://www.mozilla.org/firefox/) (MPL-2.0), [Linux Kernel Library (LKL)](https://github.com/lkl/linux) (GPL-2.0), [Mesa](https://www.mesa3d.org/) (MIT), and [devkitPro / libnx](https://devkitpro.org/) (ISC).
 - Licensed under the **GNU General Public License v2.0** — see [LICENSE](LICENSE) for full terms. Reproducible build scripts and `gx/docker/Dockerfile` are included in this repository; upstream Debian ARM64, Firefox ESR, and LKL source packages are available from their respective upstream projects.
 
