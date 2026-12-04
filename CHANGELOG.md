@@ -2,7 +2,7 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
-## [v2.2.0]
+## [v2.2.4]
 
 ### Big Update: Mesa 26.3.1 GPU Stack
 - **Upgraded Switch 1 GPU driver to Mesa 26.3.1 (`danfromtico/mesa-switch` Gallium NVC0)**:
