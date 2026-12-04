@@ -26,6 +26,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "gx.h"
 #include "wl.h"
@@ -453,6 +454,69 @@ static int turn_screen(void *dpy, void **was_draw, void **was_read)
 	return MakeCurrent(dpy, screen, screen, context) ? 0 : -1;
 }
 
+/* Composite visible wl_shm popups (Firefox XUL panels/menus rendered via shm
+ * even when Hardware WebRender is active) over the EGL windows. */
+static void draw_shm_popups(void)
+{
+	static unsigned tex[8];
+	static uint32_t ser[8];
+	static uint8_t *rgba;
+	static size_t rgba_cap;
+
+	wl_shm_popup_lock(1);
+	for (int i = 0; i < 8; i++) {
+		const uint8_t *px = NULL;
+		int x = 0, y = 0, w = 0, h = 0;
+		uint32_t s = 0;
+		float left, right, top, bottom;
+
+		if (!wl_shm_popup_get(i, &px, &x, &y, &w, &h, &s))
+			break;
+		if (!px || w <= 0 || h <= 0)
+			continue;
+		if (!tex[i]) {
+			GenTextures(1, &tex[i]);
+			BindTexture(GL_TEXTURE_2D, tex[i]);
+			TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		BindTexture(GL_TEXTURE_2D, tex[i]);
+		if (s != ser[i]) {
+			size_t bytes = (size_t)w * h * 4;
+
+			if (bytes > rgba_cap) {
+				uint8_t *nb = malloc(bytes);
+
+				if (nb) {
+					free(rgba);
+					rgba = nb;
+					rgba_cap = bytes;
+				}
+			}
+			if (rgba && bytes <= rgba_cap) {
+				for (size_t k = 0; k < bytes; k += 4) {
+					rgba[k + 0] = px[k + 2];
+					rgba[k + 1] = px[k + 1];
+					rgba[k + 2] = px[k + 0];
+					rgba[k + 3] = px[k + 3];
+				}
+				TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+				ser[i] = s;
+			}
+		}
+		left = 2.0f * x * wl_scale / SCREEN_W - 1.0f;
+		right = 2.0f * (x + w) * wl_scale / SCREEN_W - 1.0f;
+		top = 1.0f - 2.0f * y * wl_scale / SCREEN_H;
+		bottom = 1.0f - 2.0f * (y + h) * wl_scale / SCREEN_H;
+		Enable(GL_BLEND);
+		Uniform4f(where, left, top, right, bottom);
+		DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+	wl_shm_popup_lock(0);
+}
+
 /* The screen drawn from the windows' pictures, the host's over them: in the
  * context current on the screen. */
 static void compose(void)
@@ -481,11 +545,12 @@ static void compose(void)
 		if (windows[i].used && windows[i].drawn &&
 		    (!windows[i].guest || wl_surface_place(windows[i].id, &x, &y) == 1))
 			draw(&windows[i], 0, 0, 0);
-	for (int order = 0; order < MAX_WINDOWS; order++)
+	for (int order = 0; order < 32; order++)
 		for (int i = 0; i < MAX_WINDOWS; i++)
 			if (windows[i].used && windows[i].drawn && windows[i].guest &&
 			    wl_surface_place(windows[i].id, &x, &y) == 2 + order)
 				draw(&windows[i], x, y, 1);
+	draw_shm_popups();
 	draw_overlay();
 }
 
@@ -532,7 +597,8 @@ static void present(void *dpy, struct window *presented, unsigned gone)
 		 * window just rendered with no visible popups, screen already holds it;
 		 * only composite cursor/overlay on top without clearing & re-blitting. */
 		if (!screen_portrait && canvas == screen && presented &&
-		    presented->width == screen_w && presented->height == screen_h) {
+		    presented->width == screen_w && presented->height == screen_h &&
+		    !wl_shm_popup_count()) {
 			int32_t px = 0, py = 0;
 
 			if (!presented->guest || wl_surface_place(presented->id, &px, &py) == 1) {

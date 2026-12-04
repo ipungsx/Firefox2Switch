@@ -242,6 +242,7 @@ struct popup {
 	uint8_t toplevel;                    /* 1 if secondary xdg_toplevel */
 	uint8_t grabbed;                     /* 1 if xdg_popup.grab was requested */
 	uint8_t unmapped;                    /* 1 if wl_surface.attach(NULL) committed */
+	uint32_t shm_serial;                 /* bumped on each wl_shm pixel update */
 	uint8_t *pixels;
 };
 
@@ -250,6 +251,8 @@ static struct surf_input surf_inputs[MAX_INPUT_SLOTS];
 static struct positioner positioners[MAX_POSITIONERS];
 static struct popup popups[MAX_POPUPS];   /* packed 0..popup_count-1, later ones are on top */
 static int popup_count;
+static volatile int shm_spin;
+static uint32_t shm_gen;
 static uint32_t main_buffer;              /* the window's picture: kept until the next */
 static uint8_t *canvas;                   /* the screen when there are popups */
 static uint32_t touch_surface[WL_FINGERS];   /* what each finger went down on */
@@ -794,6 +797,75 @@ static void compose(void)
 /* Shows the buffer a surface just committed, if it is the window's or a
  * popup's. The window's buffer stays ours until its next one: a popup that
  * comes or goes needs the window drawn again under it. A popup's is copied. */
+void wl_shm_popup_lock(int on)
+{
+	if (on) {
+		while (__atomic_test_and_set(&shm_spin, __ATOMIC_ACQUIRE))
+			;
+	} else {
+		__atomic_clear(&shm_spin, __ATOMIC_RELEASE);
+	}
+}
+
+uint32_t wl_shm_popup_gen(void)
+{
+	return __atomic_load_n(&shm_gen, __ATOMIC_ACQUIRE);
+}
+
+int wl_shm_popup_count(void)
+{
+	int n = 0;
+
+	wl_shm_popup_lock(1);
+	for (int i = 0; i < popup_count; i++)
+		if (popups[i].id && popups[i].pixels && popups[i].width > 1 && popups[i].height > 1 &&
+		    popup_visible(&popups[i]))
+			n++;
+	wl_shm_popup_lock(0);
+	return n;
+}
+
+int wl_shm_popup_get(int index, const uint8_t **pixels, int *x, int *y, int *w, int *h,
+		     uint32_t *serial_out)
+{
+	int n = 0;
+
+	for (int i = 0; i < popup_count; i++) {
+		const struct popup *p = &popups[i];
+
+		if (!p->id || !p->pixels || p->width <= 1 || p->height <= 1 || !popup_visible(p))
+			continue;
+		if (n++ == index) {
+			*pixels = p->pixels;
+			*x = p->x;
+			*y = p->y;
+			*w = p->width;
+			*h = p->height;
+			*serial_out = p->shm_serial;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void popup_unhide_ancestors(struct popup *p)
+{
+	uint32_t cur;
+
+	if (!p)
+		return;
+	p->unmapped = 0;
+	cur = p->parent;
+	for (int depth = 0; depth < MAX_POPUPS && cur && cur != main_surface; depth++) {
+		struct popup *par = popup_of(cur);
+
+		if (!par)
+			break;
+		par->unmapped = 0;
+		cur = par->parent;
+	}
+}
+
 static void show(struct object *surface, uint32_t surface_id)
 {
 	struct popup *p = popup_of(surface_id);
@@ -812,6 +884,7 @@ static void show(struct object *surface, uint32_t surface_id)
 		const uint8_t *pixels = buffer_pixels(surface->pending);
 
 		if (pixels && buffer->width <= 4096 && buffer->height <= 4096) {
+			wl_shm_popup_lock(1);
 			if (!p->pixels || p->width != buffer->width || p->height != buffer->height) {
 				free(p->pixels);
 				p->pixels = malloc((size_t)buffer->width * buffer->height * 4);
@@ -821,6 +894,9 @@ static void show(struct object *surface, uint32_t surface_id)
 			for (int y = 0; p->pixels && y < p->height; y++)
 				memcpy(p->pixels + (size_t)y * p->width * 4,
 				       pixels + (size_t)y * buffer->stride, p->width * 4);
+			popup_unhide_ancestors(p);
+			p->shm_serial = __atomic_add_fetch(&shm_gen, 1, __ATOMIC_SEQ_CST);
+			wl_shm_popup_lock(0);
 			keyboard_focus();
 			compose();
 		}
@@ -862,6 +938,8 @@ void wl_surface_size(uint32_t surface, int width, int height)
 	if (p && !p->pixels) {
 		p->width = width;
 		p->height = height;
+		if (width > 1 && height > 1)
+			popup_unhide_ancestors(p);
 	}
 }
 
@@ -870,7 +948,7 @@ static void pointer_frame(void);
 static void popup_gone(struct popup *p)
 {
 	uint32_t gone_surface;
-	int idx;
+	int idx, had_pixels;
 
 	if (!p || !p->id)
 		return;
@@ -887,6 +965,8 @@ static void popup_gone(struct popup *p)
 		keyboard_inside = 0;
 		keyboard_surface = 0;
 	}
+	wl_shm_popup_lock(1);
+	had_pixels = p->pixels != NULL;
 	free(p->pixels);
 	idx = (int)(p - popups);
 	if (idx >= 0 && idx < popup_count) {
@@ -898,6 +978,9 @@ static void popup_gone(struct popup *p)
 	} else {
 		memset(p, 0, sizeof(*p));
 	}
+	if (had_pixels)
+		__atomic_add_fetch(&shm_gen, 1, __ATOMIC_SEQ_CST);
+	wl_shm_popup_lock(0);
 	keyboard_focus();
 	compose();
 }
@@ -998,13 +1081,19 @@ static void commit(uint32_t id)
 				p->unmapped = 0;
 			show(surface, id);
 		} else if (p) {
-			p->unmapped = 1;
+			int keep_mapped = p->xdg && !p->toplevel && popup_has_content(p);
+
+			wl_shm_popup_lock(1);
 			if (p->pixels) {
 				free(p->pixels);
 				p->pixels = NULL;
+				__atomic_add_fetch(&shm_gen, 1, __ATOMIC_SEQ_CST);
 			}
 			p->width = p->height = 0;
-			if (pointer_id && pointer_inside && pointer_surface == id) {
+			if (!keep_mapped)
+				p->unmapped = 1;
+			wl_shm_popup_lock(0);
+			if (!keep_mapped && pointer_id && pointer_inside && pointer_surface == id) {
 				event(pointer_id, 1, "uu", serial++, pointer_surface);   /* leave */
 				pointer_frame();
 				pointer_inside = 0;
@@ -1501,7 +1590,7 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 				p->id = w[0];
 				p->surface = o->surface;
 				p->xdg = id;
-				p->parent = parent->surface;
+				p->parent = parent->surface ? parent->surface : main_surface;
 				/* Its picture has a frame of its own around what
 				 * the positioner speaks of. */
 				p->x = x - o->offset;
@@ -1512,6 +1601,8 @@ static void request(uint32_t id, uint16_t opcode, const uint32_t *w, uint32_t wo
 				p->pos_h = q->height;
 				popup_reattach_children(o->surface, p->x, p->y);
 			}
+			if (output_id && o->surface)
+				event(o->surface, 0, "u", output_id);    /* wl_surface.enter */
 			event(w[0], 0, "iiii", x - x0, y - y0, q ? q->width : 1, q ? q->height : 1);
 			event(id, 0, "u", serial++);
 		} else if (opcode == 3) {     /* set_window_geometry: the frame in the picture */
@@ -2043,6 +2134,35 @@ static void popup_dismiss_grabbed(uint32_t target_surf)
 	}
 }
 
+static int popup_dismiss_any_grabbed(void)
+{
+	int closed = 0;
+
+	for (int i = popup_count - 1; i >= 0; i--) {
+		struct popup *p = &popups[i];
+
+		if (p->id && p->xdg && !p->toplevel && p->grabbed) {
+			event(p->id, 1, "");   /* xdg_popup.popup_done */
+			p->grabbed = 0;
+			closed = 1;
+		}
+	}
+	return closed;
+}
+
+static int close_top_secondary(void)
+{
+	for (int i = popup_count - 1; i >= 0; i--) {
+		struct popup *p = &popups[i];
+
+		if (p->id && p->toplevel && popup_has_content(p)) {
+			event(p->id, 1, "");   /* xdg_toplevel.close */
+			return 1;
+		}
+	}
+	return 0;
+}
+
 /* Ensure the pointer is entered on whichever interactive surface lies under
  * (pointer_x, pointer_y), using surface-local coords. While a pointer button
  * is held, maintain an implicit grab on the current surface so a popup opening
@@ -2383,6 +2503,10 @@ static void input(const struct cdp_input *in, uint32_t ms)
 			touch_down_active = 0;
 			touch_long_pressed = 0;
 			if (!was_scroll && !was_long) {
+				if (in->x >= wl_width - 44 && in->y < 38 && close_top_secondary()) {
+					touch_is_scroll = 0;
+					break;
+				}
 				pointer_to(in->x, in->y, ms);
 				pointer_frame();
 				popup_dismiss_grabbed(pointer_surface);
@@ -2412,6 +2536,8 @@ static void input(const struct cdp_input *in, uint32_t ms)
 		break;
 	}
 	case CDP_BACK:
+		if (popup_dismiss_any_grabbed() || close_top_secondary())
+			break;
 		/* Firefox Back: Alt + Left Arrow (evdev 56 + 105) */
 		if (keyboard_id && keyboard_inside && has_keymap) {
 			event(keyboard_id, 3, "uuuu", serial++, ms, 56, 1);     /* left alt down */
@@ -2469,6 +2595,9 @@ static void input(const struct cdp_input *in, uint32_t ms)
 
 			if (in->y) {
 				flush_touch_release(ms);
+				if (in->x == 0x110 && pointer_x >= wl_width - 44 && pointer_y < 38 &&
+				    close_top_secondary())
+					break;
 				pointer_to(pointer_x, pointer_y, ms);
 				pointer_frame();
 				popup_dismiss_grabbed(pointer_surface);

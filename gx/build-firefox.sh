@@ -739,16 +739,11 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 	echo "root:x:0:" >"$ROOT/etc/group"
 	cat >"$ROOT/etc/hosts" <<'EOF'
 127.0.0.1 localhost
-# Zero-CPU ad/tracker blocker to speed up desktop pages & save Switch threads/sockets
-0.0.0.0 doubleclick.net g.doubleclick.net ad.doubleclick.net googleads.g.doubleclick.net securepubads.g.doubleclick.net stats.g.doubleclick.net
-0.0.0.0 googlesyndication.com pagead2.googlesyndication.com tpc.googlesyndication.com
-0.0.0.0 googleadservices.com www.googleadservices.com adservice.google.com
-0.0.0.0 googletagmanager.com www.googletagmanager.com googletagservices.com www.googletagservices.com
-0.0.0.0 google-analytics.com www.google-analytics.com ssl.google-analytics.com
-0.0.0.0 dmads.dailymotion.com ads.youtube.com
+# Zero-CPU tracker blocker (leaves YouTube/Google ad endpoints intact so unextended YouTube does not abort playback)
+0.0.0.0 dmads.dailymotion.com
 0.0.0.0 connect.facebook.net an.facebook.com pixel.facebook.com
 0.0.0.0 cdn.taboola.com trc.taboola.com widgets.outbrain.com log.outbrain.com
-0.0.0.0 static.criteo.net gum.criteo.com bid.g.doubleclick.net
+0.0.0.0 static.criteo.net gum.criteo.com
 0.0.0.0 c.amazon-adsystem.com aax.amazon-adsystem.com z-na.amazon-adsystem.com
 0.0.0.0 ads.pubmatic.com hbopenbid.pubmatic.com fastlane.rubiconproject.com
 0.0.0.0 ib.adnxs.com acdn.adnxs.com as-sec.casalemedia.com

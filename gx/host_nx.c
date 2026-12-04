@@ -891,7 +891,7 @@ static size_t run_of(size_t p, size_t n)
  * even be told so, the calls to the SD card being the first to fail. Refusing
  * memory before that at least ends in a message. */
 static volatile unsigned long kernel_blocks;
-#define KERNEL_BLOCKS_MAX 9400
+#define KERNEL_BLOCKS_MAX 8500
 
 /* Recount the true Horizon OS memory block count on demand (needed when the
  * periodic watchdog thread is disabled in Wayland mode, since kernel_blocks
@@ -2027,15 +2027,15 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 22 of Horizon OS's 96 threads for critical threads
- * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink, Mesa)
+/* Reserve the top 26 of Horizon OS's 96 threads for critical threads
+ * (Main Thread / mozStorage, Renderer, Compositor, WebRender popups, MediaTimer, AudioSink, Mesa)
  * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
 {
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 74;
+	return count_threads() < 70;
 }
 
 void host_thread_exit(void)
@@ -4924,6 +4924,7 @@ static volatile int painter_works;   /* glwin_repaint() has shown the screen */
 static void pointer_painter(void *arg)
 {
 	u64 shown = 0, report = 0, ours = 0;
+	u32 shm_shown = 0;
 	int failures = 0;
 	unsigned pictures = 0;
 
@@ -4931,6 +4932,7 @@ static void pointer_painter(void *arg)
 	for (;;) {
 		u64 now_ns = host_now_ns();
 		u64 moved = cursor_moved;
+		u32 shm_gen = wl_shm_popup_gen();
 		int open = overlay_is_open();
 
 		if (now_ns - report > 10000000000ULL) {
@@ -4942,11 +4944,12 @@ static void pointer_painter(void *arg)
 		svcSleepThread(POINTER_TICK_NS);
 		if (__atomic_load_n(&swkbd_open, __ATOMIC_SEQ_CST))
 			continue;
-		if ((moved == shown && !open) || now_ns - gl_last_ns < POINTER_LATE_NS ||
+		if ((moved == shown && shm_gen == shm_shown && !open) || now_ns - gl_last_ns < POINTER_LATE_NS ||
 		    now_ns - ours < POINTER_LATE_NS)
 			continue;
 		if (glwin_repaint()) {
 			shown = moved;
+			shm_shown = shm_gen;
 			ours = host_now_ns();
 			failures = 0;
 			pictures++;

@@ -30,6 +30,11 @@ int wl_closed(void);
  * are laid, 0 if it is neither), and the size it is drawn at. */
 int wl_surface_place(uint32_t surface, int *x, int *y);
 void wl_surface_size(uint32_t surface, int width, int height);
+uint32_t wl_shm_popup_gen(void);
+int wl_shm_popup_count(void);
+void wl_shm_popup_lock(int on);
+int wl_shm_popup_get(int index, const uint8_t **pixels, int *x, int *y, int *w, int *h,
+		     uint32_t *serial);
 
 /* Where the window has the address of the page, for the keyboard to come up
  * when it is touched or asked for: chromium-shell's if this is not called. */
