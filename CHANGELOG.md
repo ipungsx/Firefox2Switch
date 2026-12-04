@@ -2,6 +2,19 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.5]
+
+### Fixed
+- **Mesa 26.3.1 EGL surface-loss recovery (`0x300d` -> `0x300b`) & portrait mode (`720x1280`)**:
+  - Retried transient `eglMakeCurrent()` failures after surface recreation in `gx/glwin.c` (`prepare()`) instead of permanently locking `failed = 1` on `EGL_BAD_NATIVE_WINDOW` / `EGL_BAD_SURFACE`.
+  - Kept the Horizon `NWindow` flat (`1280x720`) in portrait mode (`gx/host_nx.c` `gl_screen()` + `gx/glwin.c` `compose()`) so Mesa 26.3.1 never receives an invalid `1280x1280` NWindow height.
+- **Horizon OS 96-thread headroom with Mesa 26.3.1**:
+  - Disabled Mesa's background disk shader-cache thread (`MESA_SHADER_CACHE_DISABLE=1`) alongside `MESA_SWITCH_GLTHREAD=0` in `gx/host_nx.c`, and lowered the non-critical C++ worker-pool cutoff from `78` to `74` (matching `host_posix.c`, without touching Rust `glean` threads).
+- **Long-session `KMemoryBlock` ceiling (`8502` / `8617` records) & RAM usage**:
+  - Raised `KERNEL_BLOCKS_MAX` in `gx/host_nx.c` from `8500` to `9400` so sessions with free RAM are not aborted prematurely.
+  - Tightened safe Firefox RAM cache limits in `gx/build-firefox.sh` (`browser.cache.memory.capacity = 32 MB`, `image.mem.surfacecache.max_size_kb = 32 MB`, `javascript.options.mem.high_water_mark = 32`, `browser.tabs.unloadOnLowMemory = true`) while keeping `nsThreadPool <= 2` and `gx/gmem.c` untouched.
+  - Software WebRender remains the default renderer in Launcher Settings.
+
 ## [v2.2.4]
 
 ### Big Update: Mesa 26.3.1 GPU Stack

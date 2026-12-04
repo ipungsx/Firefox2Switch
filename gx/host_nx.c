@@ -891,7 +891,7 @@ static size_t run_of(size_t p, size_t n)
  * even be told so, the calls to the SD card being the first to fail. Refusing
  * memory before that at least ends in a message. */
 static volatile unsigned long kernel_blocks;
-#define KERNEL_BLOCKS_MAX 8500
+#define KERNEL_BLOCKS_MAX 9400
 
 /* Recount the true Horizon OS memory block count on demand (needed when the
  * periodic watchdog thread is disabled in Wayland mode, since kernel_blocks
@@ -2027,15 +2027,15 @@ int host_thread_start(void (*fn)(void *), void *arg)
 	return start_thread(fn, arg, THREAD_STACK);
 }
 
-/* Reserve the top 18 of Horizon OS's 96 threads for critical threads
- * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink)
+/* Reserve the top 22 of Horizon OS's 96 threads for critical threads
+ * (Main Thread / mozStorage, Renderer, Compositor, WebRender, MediaTimer, AudioSink, Mesa)
  * so expendable worker pools reuse existing threads via EAGAIN instead of starving video/WR. */
 int host_thread_budget(int critical)
 {
 	if (critical)
 		return 1;
 	bury_threads();
-	return count_threads() < 78;
+	return count_threads() < 74;
 }
 
 void host_thread_exit(void)
@@ -2298,19 +2298,11 @@ static void *gl_screen(void *dpy, void *config)
 	/* In pixels: on a TV, 1.5 of them to the window's every unit (wl.h). */
 	u32 w = (u32)(wl_width * wl_scale + 0.5f), h = (u32)(wl_height * wl_scale + 0.5f);
 
-	/* Portrait: the window's pictures are as tall as the screen is wide.
-	 * The screen is a square as long as that, so that they fit, and the
-	 * console shows its top, as wide as the screen, where glwin.c lays the
-	 * picture turned a quarter to the left (its top on the left of the
-	 * screen). The console's own turning is not used: a TV shows nothing
-	 * of a picture taller than itself. See poll_input() for the touch
-	 * screen and the pad. */
+	/* Keep the NWindow flat (landscape) in portrait mode: the guest renders
+	 * into a tall Pbuffer canvas (CANVAS_APART) and glwin.c rotates it onto
+	 * the flat screen, avoiding >1080px NWindow heights rejected by Mesa 26.3.1. */
 	nwindowReleaseBuffers(win);
 	nwindowSetTransform(win, 0);
-#ifdef __SWITCH2__
-	/* The Switch 2 neither crops nor turns (it stretched any buffer to the
-	 * screen): the screen stays as the console is held flat, and glwin.c
-	 * draws the tall window in it turned (its canvas). */
 	if (portrait) {
 		nwindowSetDimensions(win, h, w);
 		nwindowSetCrop(win, 0, 0, h, w);
@@ -2318,15 +2310,6 @@ static void *gl_screen(void *dpy, void *config)
 		nwindowSetDimensions(win, w, h);
 		nwindowSetCrop(win, 0, 0, w, h);
 	}
-#else
-	if (portrait) {
-		nwindowSetDimensions(win, h, h);
-		nwindowSetCrop(win, 0, 0, h, w);
-	} else {
-		nwindowSetDimensions(win, w, h);
-		nwindowSetCrop(win, 0, 0, w, h);
-	}
-#endif
 	window_surface = eglCreateWindowSurface(dpy, config, win, NULL);
 	/* Refused while the window's buffers are not all back from the old
 	 * screen (Zink, VK_ERROR_NATIVE_WINDOW_IN_USE_KHR): then the picture
@@ -6333,6 +6316,7 @@ int main(int argc, char **argv)
 	host_log("gx: %d cores (mask %#lx)\n", core_count, (unsigned long)cores);
 #ifndef __SWITCH2__
 	setenv("MESA_SWITCH_GLTHREAD", "0", 0);
+	setenv("MESA_SHADER_CACHE_DISABLE", "1", 0);
 #endif
 #ifdef __SWITCH2__
 	/* What the GL driver (OunceVK, Mesa) says goes to stderr: into the log,

@@ -239,8 +239,17 @@ static int prepare(void *dpy, void *config)
 	if (!context && config)
 		context = CreateContext(dpy, config, NULL, version);
 	if (!context || !MakeCurrent(dpy, screen, screen, context)) {
-		host_log("gx: gl: cannot draw on the screen (%#x)\n", GetError());
-		failed = 1;
+		int err = GetError();
+
+		if (context && ready) {
+			MakeCurrent(dpy, NULL, NULL, NULL);
+			if (MakeCurrent(dpy, screen, screen, context))
+				return 0;
+			err = GetError();
+		}
+		host_log("gx: gl: cannot draw on the screen (%#x)\n", err);
+		if (!ready || (err != 0x300b && err != 0x300d))
+			failed = 1;
 		return -1;
 	}
 	if (ready)
@@ -455,21 +464,12 @@ static void compose(void)
 	 * top as it is held flat (gl_screen()); the picture is turned there,
 	 * its top to the left. A TV shows no picture the console turns
 	 * itself, and one taller than it. */
-#ifdef __SWITCH2__
 	if (screen_portrait) {
-		/* The screen is as the console is held flat (1920 x 1080), the
-		 * window drawn in it turned the same way. */
+		/* The screen stays flat (landscape), and the tall Pbuffer canvas is
+		 * rotated a quarter-turn onto it. */
 		Viewport(0, 0, screen_h, screen_w);
 		Uniform4f(turn, 0, -1, 1, 0);
 	} else {
-#else
-	if (screen_portrait) {
-		int side = screen_h > screen_w ? screen_h : screen_w;
-
-		Viewport(0, side - screen_w, screen_h, screen_w);
-		Uniform4f(turn, 0, -1, 1, 0);
-	} else {
-#endif
 		Viewport(0, 0, screen_w, screen_h);
 		Uniform4f(turn, 1, 0, 0, 1);
 	}
