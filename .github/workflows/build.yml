@@ -37,6 +37,24 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/danfromtico/mesa-switch.git "$RUNNER_TEMP/work/mesa-switch"
 
+      - name: Build mesa-switch OpenGL SDK (Mesa 26.3.1 Gallium NVC0)
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -v "$RUNNER_TEMP/work:/work" \
+            devkitpro/devkita64:latest bash -c "set -eu; \
+              apt-get update -qq && apt-get install -y -qq flex bison build-essential python3 python3-pip ninja-build git && \
+              pip3 install --break-system-packages -q 'meson>=1.5.0' mako pyyaml && \
+              git config --global --add safe.directory '*' && \
+              cd /work/mesa-switch && \
+              EXPAT_OPT=disabled; XML_OPT=disabled; CACHE_OPT=disabled; \
+              if [ -f /opt/devkitpro/portlibs/switch/lib/libexpat.a ]; then EXPAT_OPT=enabled; XML_OPT=enabled; fi; \
+              if [ -f /opt/devkitpro/portlibs/switch/lib/libzstd.a ]; then CACHE_OPT=enabled; fi; \
+              echo \"mesa-switch opts: expat=\$EXPAT_OPT xmlconfig=\$XML_OPT shader_cache=\$CACHE_OPT\" && \
+              MESA_GLES1=disabled MESA_EXPAT=\$EXPAT_OPT MESA_XMLCONFIG=\$XML_OPT MESA_SHADER_CACHE=\$CACHE_OPT bash ./build-opengl.sh && \
+              ls -la /work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch/lib && \
+              cat /work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch/lib/pkgconfig/egl.pc"
+
       - name: Build LKL, gx sysroot, and firefox-full-switch.ext4
         run: |
           docker run --rm \
@@ -47,18 +65,14 @@ jobs:
               NO_TESTS=1 bash /project/gx/build-pc.sh && \
               NO_TESTS=1 bash /project/gx/build-firefox.sh"
 
-      - name: Build mesa-switch OpenGL SDK & Nintendo Switch SwitchFox.nro
+      - name: Build Nintendo Switch SwitchFox.nro (with mesa-switch)
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/project" \
             -v "$RUNNER_TEMP/work:/work" \
             devkitpro/devkita64:latest bash -c "set -eu; \
-              apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 python3-mako python3-yaml meson ninja-build git && \
-              dkp-pacman -Sy --noconfirm --needed switch-expat switch-zstd switch-zlib && \
+              apt-get update -qq && apt-get install -y -qq flex bison bc libelf-dev cpio rsync build-essential python3 git && \
               git config --global --add safe.directory '*' && \
-              cd /work/mesa-switch && \
-              MESA_GLES1=disabled bash ./build-opengl.sh && \
-              ls -la /work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch/lib && \
               MESA_SWITCH_SDK=/work/mesa-switch/mesa-install/opt/devkitpro/portlibs/switch bash /project/gx/build-nx.sh"
 
       - name: Upload SwitchFox.nro test artifact (mesa-switch)
