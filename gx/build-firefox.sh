@@ -209,27 +209,27 @@ for k in range(0, 12):
             break
 assert vt_va is not None, "Failed to locate nsThreadPool vtable"
 
-# 3a: nsThreadPool::nsThreadPool default timeout 60000->15000ms and default mThreadLimit 4->2
+# 3a: nsThreadPool::nsThreadPool default timeout 60000->7500ms and default mThreadLimit 4->1
 ctor_timeout = ctor_limit = False
 for k in range(0, 80):
     a = ctor_va + k * 4
     ins = rd32(a)
     if ins == 0xf2e81da8:  # movk x8, #0x40ed, lsl #48 (60000.0 ms)
-        wr32(a, 0xf2e819a8)  # movk x8, #0x40cd, lsl #48 (15000.0 ms)
-        print(f"Patched libxul.so nsThreadPool default idle timeout 60000->15000ms at {hex(a)}")
+        wr32(a, 0xf2e817a8)  # movk x8, #0x40bd, lsl #48 (7500.0 ms)
+        print(f"Patched libxul.so nsThreadPool default idle timeout 60000->7500ms at {hex(a)}")
         ctor_timeout = True
     elif ins == 0xc8dffe80 and not ctor_limit:  # ldar x0, [x20] (MOZ_LOG tail)
         for m in range(3, 10):
             if rd32(a + m * 4) == 0xa9414ff4:  # ldp x20, x19, [sp, #16]
-                wr32(a, 0x52800048)       # mov w8, #2
-                wr32(a + 4, 0xb9009a68)   # str w8, [x19, #152] (mThreadLimit = 2)
+                wr32(a, 0x52800028)       # mov w8, #1
+                wr32(a + 4, 0xb9009a68)   # str w8, [x19, #152] (mThreadLimit = 1)
                 wr32(a + 8, encode_b(a + 8, a + m * 4))
-                print(f"Patched libxul.so nsThreadPool default mThreadLimit 4->2 at {hex(a)}")
+                print(f"Patched libxul.so nsThreadPool default mThreadLimit 4->1 at {hex(a)}")
                 ctor_limit = True
                 break
 assert ctor_timeout and ctor_limit, f"nsThreadPool ctor patch incomplete ({ctor_timeout}, {ctor_limit})"
 
-# 3b: nsThreadPool::SetThreadLimit (vtable +120) clamp w20 <= 2
+# 3b: nsThreadPool::SetThreadLimit (vtable +120) clamp w20 <= 1
 stl_thunk = rd64(vt_va + 120)
 stl_impl = None
 for k in range(0, 6):
@@ -245,11 +245,11 @@ for k in range(0, 20):
     if dec and dec[0] == 21 and rd32(a + 8) == 0xc8dffea0:  # adrp x21; add x21; ldar x0, [x21]
         for m in range(4, 12):
             if rd32(a + m * 4) == 0xb9409e68 and rd32(a + (m + 1) * 4) == 0xb9009a74:
-                wr32(a, 0x71000a9f)       # cmp w20, #2
-                wr32(a + 4, 0x52800048)   # mov w8, #2
+                wr32(a, 0x7100069f)       # cmp w20, #1
+                wr32(a + 4, 0x52800028)   # mov w8, #1
                 wr32(a + 8, 0x1a948114)   # csel w20, w8, w20, hi
                 wr32(a + 12, encode_b(a + 12, a + m * 4))
-                print(f"Patched libxul.so nsThreadPool::SetThreadLimit clamp<=2 at {hex(a)}")
+                print(f"Patched libxul.so nsThreadPool::SetThreadLimit clamp<=1 at {hex(a)}")
                 stl_patched = True
                 break
         break
@@ -495,8 +495,8 @@ pref("media.ffvpx.enabled", true);
 pref("media.ffvpx.low-latency.enabled", false);
 pref("media.num-decode-threads", 1);
 pref("media.cubeb.backend", "alsa");
-pref("media.cache_size", 65536);
-pref("media.memory_cache_max_size", 32768);
+pref("media.cache_size", 32768);
+pref("media.memory_cache_max_size", 16384);
 pref("dom.w3c_touch_events.enabled", 0);
 pref("media.autoplay.default", 5);
 pref("media.hardware-video-decoding.enabled", false);

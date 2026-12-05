@@ -2,6 +2,18 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.7]
+
+### Fixed
+- **Media/pool thread-creation crashes (`SIGSEGV` at `libxul.so + 0x9dbef8`) and Horizon OS 96-thread exhaustion (`0x10801`, WebRender fallback crash at `libxul.so + 0x6a52d30`)**:
+  - Removed `MediaPD` and `MediaSu` from `pool_caller` in `gx/gsys.c` so media thread creation never receives a premature `-EAGAIN`, and fixed the truncated `Backgro~` prefix match (`Backgro~ool`).
+  - Raised the non-critical worker-pool thread budget cutoff in `gx/host_nx.c` (and `gx/host_posix.c`) from `70` to `86` (reserving 10 of 96 Horizon threads for critical threads instead of blocking at baseline Firefox usage).
+  - Capped Firefox `nsThreadPool` to `1` thread with a `7.5s` idle timeout in `gx/build-firefox.sh` so duplicate `IndexedDB`, `StreamTrans`, `BackgroundThreadPool`, and media pool threads do not exhaust Horizon's 96-thread limit.
+- **Long-session `KMemoryBlock` exhaustion (`8709` / `9399` records) and SpiderMonkey GC OOM**:
+  - Aligned anonymous mappings `>= 1 MB` (`DATA_UNIT`) in `gx/gmem.c` so SpiderMonkey and `mozjemalloc` 1 MB chunks land on `DATA_UNIT` boundaries without 2 MB over-allocation splits.
+  - Re-enabled whole-1 MB `DATA_UNIT`-aligned lazy RW `MADV_DONTNEED` decommit in `gx/gmem.c` (with sibling `PG_PROT` preservation in `commit_data()` and on-demand fault-in in `gmem_fault()` / `gmem_accessible()`), returning freed 1 MB chunks and KMemoryBlocks without splitting host mappings.
+  - Tightened Firefox media cache limits (`media.cache_size = 32 MB`, `media.memory_cache_max_size = 16 MB`) in `gx/build-firefox.sh`.
+
 ## [v2.2.5]
 
 ### Fixed
