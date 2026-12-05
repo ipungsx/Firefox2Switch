@@ -497,6 +497,9 @@ pref("media.num-decode-threads", 1);
 pref("media.cubeb.backend", "alsa");
 pref("media.cache_size", 32768);
 pref("media.memory_cache_max_size", 16384);
+pref("media.cache_readahead_limit", 15);
+pref("media.cache_resume_threshold", 8);
+pref("media.mediasource.vp9.enabled", false);
 pref("dom.w3c_touch_events.enabled", 0);
 pref("media.autoplay.default", 5);
 pref("media.hardware-video-decoding.enabled", false);
@@ -514,6 +517,17 @@ pref("image.mem.surfacecache.min_expiration_ms", 10000);
 pref("javascript.options.mem.high_water_mark", 32);
 pref("javascript.options.mem.gc_incremental_slice_ms", 5);
 pref("javascript.options.mem.gc_high_frequency_heap_growth_max", 150);
+pref("javascript.options.mem.gc_min_empty_chunk_count", 0);
+pref("javascript.options.mem.gc_max_empty_chunk_count", 2);
+pref("toolkit.telemetry.unified", false);
+pref("toolkit.telemetry.server", "");
+pref("toolkit.telemetry.archive.enabled", false);
+pref("toolkit.telemetry.bhrPing.enabled", false);
+pref("toolkit.telemetry.firstShutdownPing.enabled", false);
+pref("toolkit.telemetry.newProfilePing.enabled", false);
+pref("toolkit.telemetry.shutdownPingSender.enabled", false);
+pref("toolkit.telemetry.updatePing.enabled", false);
+pref("datareporting.usage.uploadEnabled", false);
 pref("browser.tabs.unloadOnLowMemory", true);
 pref("toolkit.cosmeticAnimations.enabled", false);
 pref("browser.tabs.animate", false);
@@ -731,6 +745,14 @@ GX_THUNK(gx_audio_stream_drop) GX_THUNK(gx_audio_stream_close)' | tr ' ' '\n' >"
 	$CC -O2 -g -Wall -fPIC -c "$SRC/guest/filepicker.c" -o "$F/filepicker.o" || exit 1
 	$CC -O2 -g -Wall -fPIC -DGX_LIST="\"$F/host.list\"" -c "$SRC/guest/hostlib.c" -o "$F/host.o" || exit 1
 	$CC -shared -Wl,-soname,libgxfilepicker.so "$F/filepicker.o" "$F/host.o" -ldl -o "$ROOT/lib/libgxfilepicker.so" || exit 1
+
+	# Build gx's Firefox FFmpeg 5.1 NVDEC shim (libgxvideo_ff.so) for hardware H.264 decode
+	V=$OUT/video_ff
+	mkdir -p "$V"
+	printf 'GX_THUNK(gx_video_%s)\n' available open send receive copy flush close >"$V/host.list"
+	$CC -O2 -g -Wall -fPIC -I/usr/include/aarch64-linux-gnu -c "$SRC/guest/video_ff.c" -o "$V/video_ff.o" || exit 1
+	$CC -O2 -g -Wall -fPIC -DGX_LIST="\"$V/host.list\"" -c "$SRC/guest/hostlib.c" -o "$V/host.o" || exit 1
+	$CC -shared -Wl,-soname,libgxvideo_ff.so "$V/video_ff.o" "$V/host.o" -ldl -lpthread -o "$ROOT/lib/libgxvideo_ff.so" || exit 1
 
 	cp -rL /usr/share/fonts/truetype "$ROOT/usr/share/fonts/" || exit 1
 	cp -rL /etc/fonts "$ROOT/etc/" || exit 1

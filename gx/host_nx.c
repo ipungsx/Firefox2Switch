@@ -2285,6 +2285,8 @@ static void *gl_raw(const char *name)
 
 static int hw_render;           /* -G: hardware WebRender (GPU/EGL) */
 static int lite_mode;           /* -L: disable web fonts & extra preloads */
+static int perf_boost;          /* -B: keep CPU boost active during browsing */
+static int hw_video;            /* -V: hardware H.264 decode via NVDEC */
 static void screen_release_for_guest(void);
 
 /* The screen, for glwin.c, which the console gives up. */
@@ -2669,7 +2671,7 @@ static void boost_tick(void)
 {
 	static int boosted, broken;
 	u64 now = host_now_ns();
-	int want = !(hw_render && gl_swaps > 0) && now < startup_until;
+	int want = perf_boost || (!(hw_render && gl_swaps > 0) && now < startup_until);
 
 	if (broken || want == boosted)
 		return;
@@ -5773,8 +5775,12 @@ static void run(void *arg)
 			ret = lkl_syscall(__lkl__NR_mknodat, mknod_args);
 		if (!ret)
 			ret = lkl_sys_mkdir(mnt, 0755);
-		if (!ret)
-			ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY, NULL);
+		if (!ret) {
+			ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY,
+					    (void *)"noload,noatime");
+			if (ret)
+				ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY, NULL);
+		}
 		/* Before the root is the root: its /root is where the profile
 		 * goes, and nothing can be made on a root that is read-only. */
 		if (!ret)
@@ -5876,15 +5882,29 @@ static void run(void *arg)
 #endif
 	host_log("gx: running %s\n\n", guest_argv[0]);
 	{
-		char *env[32];
-		int n = 0;
+		char *env[36];
+		int n = 0, use_hw_video = 0;
 
-		for (; guest_env[n] && n < 29; n++)
-			env[n] = guest_env[n];
+		if (hw_video) {
+			int vfd = lkl_sys_open("/lib/libgxvideo_ff.so", LKL_O_RDONLY, 0);
+
+			if (vfd >= 0) {
+				lkl_sys_close(vfd);
+				use_hw_video = 1;
+			}
+		}
+		for (; guest_env[n] && n < 30; n++) {
+			if (use_hw_video && !strncmp(guest_env[n], "LD_PRELOAD=", 11))
+				env[n] = "LD_PRELOAD=/lib/libgxfilepicker.so:/lib/libgxvideo_ff.so";
+			else
+				env[n] = guest_env[n];
+		}
 		if (hw_render) {
 			env[n++] = "MOZ_WEBRENDER=1";
 			env[n++] = "MOZ_ACCELERATED=1";
 		}
+		if (use_hw_video)
+			env[n++] = "GX_HW_VIDEO=1";
 		env[n] = NULL;
 		gx_exec(guest_argv[0], guest_argc, guest_argv, env);
 	}
@@ -6374,6 +6394,10 @@ int main(int argc, char **argv)
 			hw_render = 1;   /* hardware WebRender (GPU/EGL) */
 		else if (!guest_argc && !strcmp(word, "-L"))
 			lite_mode = 1;   /* disable web fonts, animated GIFs, extra media preload */
+		else if (!guest_argc && !strcmp(word, "-B"))
+			perf_boost = 1;  /* keep CPU boost active during browsing */
+		else if (!guest_argc && !strcmp(word, "-V"))
+			hw_video = 1;    /* hardware H.264 decode via NVDEC */
 		else if (!guest_argc && !strcmp(word, "-F"))
 			start_full_screen = 1;   /* a site of the launcher's, full screen */
 		else if (!guest_argc && !strncmp(word, "-M", 2))

@@ -159,8 +159,8 @@ long gx_video_open(const uint8_t *extradata, long size)
 	 * the 96 the process has, and its pictures went wrong with them (a
 	 * crash in av_buffer_ref()). */
 	if (!d->hardware) {
-		d->ctx->thread_count = 4;
-		d->ctx->thread_type = FF_THREAD_FRAME;
+		d->ctx->thread_count = 1;
+		d->ctx->thread_type = 0;
 	}
 	d->packet = av_packet_alloc();
 	d->plain = av_frame_alloc();

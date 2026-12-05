@@ -14,7 +14,7 @@ OPTIONS="UNIX TIMERFD SIGNALFD FILE_LOCKING INOTIFY_USER ADVISE_SYSCALLS"
 # What LKL's defconfig has and gx has no use for. Each of these keeps threads
 # of the kernel waiting, every one of them a thread of the host, and Horizon
 # gives an application 96 threads in all: a browser needs most of them.
-WITHOUT="XFS_FS BTRFS_FS BLK_DEV_NVME NVME_CORE IPV6"
+WITHOUT="XFS_FS BTRFS_FS BLK_DEV_NVME NVME_CORE IPV6 SWAP SCSI NFS_FS FUSE_FS EXFAT_FS VFAT_FS ISO9660_FS"
 
 cd "$LINUX"
 build() { make -C tools/lkl CROSS_COMPILE=$CROSS -j"$(nproc)" >/tmp/lkl-build.log 2>&1 ||

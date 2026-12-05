@@ -62,6 +62,7 @@
 #define RAMFS_MAGIC 0x858458f6L
 #define CHUNK_MAX_PAGES 4096   /* 16 MB */
 #define MADV_DONTNEED 4
+#define MADV_FREE 8
 
 /* An image is one non-fixed file mapping (what ld.so makes first for each
  * library) followed by the pool its veneers are taken from. */
@@ -1674,6 +1675,32 @@ long gmem_madvise(uint64_t addr, uint64_t len, int advice)
 		return -GX_EINVAL;
 	advice_calls[advice & 31]++;
 	advice_pages[advice & 31] += size / GX_PAGE;
+	if (advice == MADV_FREE) {
+		const uint64_t unit = DATA_UNIT / GX_PAGE;
+
+		if (size < DATA_UNIT || !host_memory_low())
+			return 0;
+		host_lock_acquire(lock);
+		for (uint64_t p = page_of(addr), end = p + size / GX_PAGE; p < end;) {
+			uint8_t state = page_state[p];
+			uint64_t q = p;
+
+			while (q < end && page_state[q] == state)
+				q++;
+			if ((state & (PG_COMMITTED | GX_PROT_WRITE)) == (PG_COMMITTED | GX_PROT_WRITE) &&
+			    !(state & (PG_SHARED | PG_COPY | GX_PROT_EXEC)) &&
+			    is_data((uint64_t)arena + p * GX_PAGE, 0)) {
+				uint64_t p0 = (p + unit - 1) & ~(unit - 1);
+				uint64_t q0 = q & ~(unit - 1);
+
+				if (q0 > p0)
+					release_data(p0, q0, state & PG_PROT);
+			}
+			p = q;
+		}
+		host_lock_release(lock);
+		return 0;
+	}
 	if (advice != MADV_DONTNEED)
 		return 0;
 	madv_calls[size < (64UL << 10) ? 0 : size < (1UL << 20) ? 1 : 2]++;
