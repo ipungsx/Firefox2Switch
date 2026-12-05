@@ -2,6 +2,14 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.9]
+
+### Fixed
+- **Host fault handling & LKL folio/page-cache stability**:
+  - Excluded `PG_HOLE` (host NRO/libnx mappings inside the arena) in `gmem_describe()` (`gx/gmem.c`) so host faults are no longer misrouted into Firefox's guest signal handler.
+  - Restored `CONFIG_SWAP` in `gx/build-lkl.sh` to keep LKL's standard folio/page-cache memory management intact while keeping unused filesystem/driver kthreads disabled.
+  - Passed `MS_NOATIME` (`1024`) as a VFS mount flag instead of an ext4 data string in `gx/host_nx.c` (eliminates `ext4: Unknown parameter 'noatime'` on boot so `noload` takes effect).
+
 ## [v2.2.8]
 
 ### Added

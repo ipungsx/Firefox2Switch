@@ -1807,7 +1807,7 @@ int gmem_describe(uint64_t addr, uint64_t *base)
 {
 	struct image *img;
 
-	if (!in_arena(addr, 1))
+	if (!in_arena(addr, 1) || (page_state[page_of(addr)] & PG_HOLE))
 		return 0;
 	img = image_of(addr);
 	*base = img ? img->start : (uint64_t)arena;

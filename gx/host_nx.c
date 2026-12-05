@@ -5776,8 +5776,8 @@ static void run(void *arg)
 		if (!ret)
 			ret = lkl_sys_mkdir(mnt, 0755);
 		if (!ret) {
-			ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY,
-					    (void *)"noload,noatime");
+			ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY | 1024,
+					    (void *)"noload");
 			if (ret)
 				ret = lkl_sys_mount((char *)node, (char *)mnt, "ext4", LKL_MS_RDONLY, NULL);
 		}
