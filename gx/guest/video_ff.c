@@ -245,16 +245,31 @@ static void wrap_avcodec_free_context(AVCodecContext **avctx)
 	real_avcodec_free_context(avctx);
 }
 
-static void resolve_avutil_helpers(void *handle)
+static int in_library(const void *addr, const char *needle)
 {
-	if (!real_av_frame_unref)
-		real_av_frame_unref = real_dlsym(handle, "av_frame_unref");
-	if (!real_av_frame_unref)
-		real_av_frame_unref = real_dlsym(RTLD_DEFAULT, "av_frame_unref");
-	if (!real_av_frame_get_buffer)
-		real_av_frame_get_buffer = real_dlsym(handle, "av_frame_get_buffer");
-	if (!real_av_frame_get_buffer)
-		real_av_frame_get_buffer = real_dlsym(RTLD_DEFAULT, "av_frame_get_buffer");
+	Dl_info info;
+
+	return addr && dladdr(addr, &info) && info.dli_fname &&
+	       strstr(info.dli_fname, needle) != NULL;
+}
+
+static void resolve_avutil_helpers(void)
+{
+	if (real_av_frame_unref && real_av_frame_get_buffer)
+		return;
+	void *avutil = dlopen("libavutil.so.57", RTLD_LAZY | RTLD_NOLOAD);
+
+	if (!avutil)
+		avutil = dlopen("libavutil.so.57", RTLD_LAZY | RTLD_LOCAL);
+	if (!avutil)
+		return;
+	void *u = real_dlsym(avutil, "av_frame_unref");
+	void *g = real_dlsym(avutil, "av_frame_get_buffer");
+
+	if (in_library(u, "libavutil.so.57") && in_library(g, "libavutil.so.57")) {
+		real_av_frame_unref = u;
+		real_av_frame_get_buffer = g;
+	}
 }
 
 void *dlsym(void *handle, const char *symbol)
@@ -264,10 +279,12 @@ void *dlsym(void *handle, const char *symbol)
 
 	if (!sym || symbol[0] != 'a' || strncmp(symbol, "avcodec_", 8) != 0)
 		return sym;
-	if (!hw_enabled())
+	if (!hw_enabled() || !in_library(sym, "libavcodec.so.59"))
 		return sym;
 
-	resolve_avutil_helpers(handle);
+	resolve_avutil_helpers();
+	if (!real_av_frame_unref || !real_av_frame_get_buffer)
+		return sym;
 	if (!strcmp(symbol, "avcodec_open2")) {
 		real_avcodec_open2 = sym;
 		return wrap_avcodec_open2;

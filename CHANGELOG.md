@@ -2,6 +2,16 @@
 
 All notable changes to **SwitchFox** (formerly Firefox2Switch) are documented in this file.
 
+## [v2.2.8]
+
+### Added
+- **Hardware H.264 video decoding via Switch NVDEC (`gx/guest/video_ff.c` -> `libgxvideo_ff.so`)**:
+  - Bridges Firefox ESR's `libavcodec.so.59` H.264 decoder to SwitchFox's host NVDEC decoder (`gx/video.c`) using public FFmpeg 5.1 APIs, strictly isolated from Firefox's bundled `libmozavcodec.so` / `libmozavutil.so`, with automatic software fallback and a **Hardware video decode** toggle (`-V`, default on) in Launcher Settings.
+- **Performance & stability optimizations**:
+  - Reclaim whole 1 MB `DATA_UNIT`-aligned `MADV_FREE` runs under memory pressure in `gx/gmem.c`.
+  - Trimmed unused LKL kernel subsystems (`SWAP`, `SCSI`, `NFS_FS`, `FUSE_FS`, `EXFAT_FS`, `VFAT_FS`, `ISO9660_FS`) in `gx/build-lkl.sh` to free Horizon OS thread slots.
+  - Enabled Hardware WebRender (Mesa 26.3.1) by default in Launcher Settings, added optional **Performance CPU boost** toggle (`-B`, default off), mounted read-only `switchfox.ext4` with `noload,noatime`, and tuned SpiderMonkey GC empty-chunk / media readahead / H.264 MSE prefs.
+
 ## [v2.2.7]
 
 ### Fixed
